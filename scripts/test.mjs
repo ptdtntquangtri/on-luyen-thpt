@@ -8,9 +8,9 @@ import { createDb } from './db.mjs'
 // Hai phần độc lập (mỗi phần một cơ sở dữ liệu riêng) chạy song song cho nhanh.
 const PART = process.argv[2]
 if (!PART) {
-  const codes = await Promise.all(['core', 'load'].map((p) => new Promise((ok) => {
+  const codes = await Promise.all(['core', 'load', 'mathtype'].map((p) => new Promise((ok) => {
     let out = ''
-    const c = spawn(process.execPath, [fileURLToPath(import.meta.url), p])
+    const c = spawn(process.execPath, p === 'mathtype' ? [fileURLToPath(new URL('./test-mathtype.mjs', import.meta.url))] : [fileURLToPath(import.meta.url), p])
     c.stdout.on('data', (d) => (out += d)); c.stderr.on('data', (d) => (out += d))
     c.on('close', (code) => { console.log(out); ok(code) })
   })))

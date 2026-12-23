@@ -17,13 +17,15 @@ export function parseTF(key: string): boolean[] {
   const bare = /a\s*[).:-]/i.test(key) ? key.replace(/(^|[^\p{L}])[a-d]\s*[).:-]/giu, '$1 ') : key
   return [...bare.toUpperCase().replace(/ĐÚNG|TRUE/g, 'Đ').replace(/SAI|FALSE/g, 'S').replace(/[^ĐDTSF]/g, '')].map((m) => 'ĐDT'.includes(m))
 }
-const splitShort = (s: string) => s.split(/\s*[|;]\s*/).map((x) => x.trim()).filter(Boolean)
+// Đáp án gõ bằng công thức: "$0{,}5$" -> "0,5"
+const bare = (s: string) => { const m = s.match(/^\$([^$]*)\$$/)?.[1].replace(/\{,\}/g, ',').replace(/\\text\{([^{}]*)\}|[~\s]/g, '$1'); return m && /^[-+]?[\d.,/]+$/.test(m) ? m : s }
+const splitShort = (s: string) => s.split(/\s*[|;]\s*/).map((x) => bare(x.trim())).filter(Boolean)
 
 function check(q: Parsed): Parsed {
   const all = [q.content, ...q.options, q.explanation].join('\n')
   const e = q.error ?? (!q.content ? 'Thiếu nội dung câu hỏi'
     : q.options.some((o) => !o) ? 'Có phương án để trống'
-    : all.includes(UNREAD_MATH) ? 'Có công thức MathType không đọc được, hãy gõ lại bằng $...$'
+    : all.includes(UNREAD_MATH) ? 'Có công thức không đọc được, hãy gõ lại bằng $...$ hoặc bằng Equation'
     : all.includes(UNREAD_IMG) ? 'Có hình vẽ không đọc được, hãy xóa chỗ đánh dấu và thêm hình sau'
     : undefined)
   return { ...q, error: e }
@@ -64,13 +66,14 @@ function parseBlock({ no, topic, level, body }: { no: string; topic: string; lev
   if (ka) { key = ka[1].trim(); b = b.replace(ka[0], ''); explanation = explanation.replace(ka[0], '').trim() }
   const base = { no, topic, level, imgs, explanation }
 
+  const flat = b.replace(/\$[^$\n]*\$/g, (m) => '$'.repeat(m.length))
   // Tìm lần lượt các nhãn theo đúng thứ tự, ở đầu dòng hoặc sau khoảng trắng
   const pick = (labels: string[], close: string) => {
     const pos: { at: number; end: number; star: boolean }[] = []
     let from = 0
     for (const l of labels) {
       const re = new RegExp(`(^|\\s)(\\*?)${l}\\s*${close}\\s*`, 'g'); re.lastIndex = from
-      const r = re.exec(b)
+      const r = re.exec(flat)
       if (!r) break
       pos.push({ at: r.index, end: re.lastIndex, star: r[2] === '*' })
       from = Math.max(re.lastIndex - 1, r.index + 1) // lùi 1 để phương án trống vẫn thấy nhãn kế tiếp
@@ -86,7 +89,7 @@ function parseBlock({ no, topic, level, body }: { no: string; topic: string; lev
   }
   const mc = pick([...ABC], '[.)]')
   if (mc.length >= 2) {
-    const stars = mc.flatMap((x, i) => (x.star ? [i] : [])), said = (key || explanation.match(/Chọn\s+(?:đáp án\s+|phương án\s+)?([A-F])\b/)?.[1] || '').match(/^\s*([A-Fa-f])(?![\p{L}])/u)
+    const stars = mc.flatMap((x, i) => (x.star ? [i] : [])), said = (key.replace(/^\$(?:\\(?:text|mathrm|mathbf)\{)?([A-F])\}?\$/, '$1') || explanation.match(/Chọn\s+(?:đáp án\s+|phương án\s+)?([A-F])\b/)?.[1] || '').match(/^\s*([A-Fa-f])(?![\p{L}])/u)
     const answer = said ? ABC.indexOf(said[1].toUpperCase()) : stars.length === 1 ? stars[0] : -1
     return { ...base, type: 'mcq', content: b.slice(0, mc[0].at).trim(), options: cut(mc), answer,
       error: answer >= 0 && answer < mc.length ? undefined : stars.length > 1 && stars.length < mc.length ? 'Có nhiều phương án được đánh dấu đúng' : 'Chưa có đáp án đúng' }

@@ -151,7 +151,7 @@ export default function ImportQuestions({ cat, onClose, onSaved }: { cat: Catalo
               <li>Đáp án: ghi dòng <b>Đáp án: B</b>{src === 'word' && ', hoặc gạch chân, tô đỏ, tô nền chữ cái của phương án đúng'}.</li>
               <li>Ghi <b>Chủ đề: Hàm số</b> trước một nhóm câu để xếp cả nhóm vào chủ đề đó.</li>
               <li>Mức độ (không bắt buộc): <b>Câu 1. [Hiểu]</b> hoặc [NB], [TH], [VD].</li>
-              {src === 'word' && <li>Hình ảnh và công thức Equation được đọc tự động. Công thức MathType thì không, hãy chuyển sang Equation trước.</li>}</ul></details>}
+              {src === 'word' && <li>Hình ảnh và công thức được đọc tự động, gồm Equation của Word, MathType và Equation 3.0 đời cũ.</li>}</ul></details>}
 
           {src !== 'excel' && (src === 'text' || file) && <Field label={src === 'text' ? 'Dán nội dung đề' : 'Nội dung đọc được (sửa trực tiếp nếu cần)'}>
             <textarea className="raw" rows={16} value={text} disabled={busy} spellCheck={false} onChange={(e) => setText(e.target.value)} placeholder={SAMPLE} /></Field>}

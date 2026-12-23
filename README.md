@@ -79,7 +79,7 @@ Câu Đúng/Sai chấm theo thang của Bộ GD&ĐT: đúng 1, 2, 3, 4 ý đư�
 ## 5. Giới hạn cần biết
 
 - Hệ thống trộn đề, trộn phương án, đếm số lần rời trang, và chỉ cho mỗi học sinh đăng nhập một thiết bị. Nó không khóa được máy, nên vẫn cần giám thị.
-- Nhập từ Word (.docx) đọc được chữ, hình, công thức Equation, đáp án gạch chân hoặc tô đỏ. Không đọc được công thức MathType, hình vẽ bằng Shapes và tệp .doc cũ; hệ thống sẽ báo những câu này. Mỗi câu lưu một hình, nhiều hình được ghép làm một.
+- Nhập từ Word (.docx) đọc được chữ, hình, công thức Equation, MathType và Equation 3.0, đáp án gạch chân hoặc tô đỏ. Không đọc được hình vẽ bằng Shapes, công thức hóa học vẽ bằng ChemDraw và tệp .doc cũ; hệ thống sẽ báo những câu này. Mỗi câu lưu một hình, nhiều hình được ghép làm một.
 - Nhập từ Excel (.xlsx) không đọc hình ảnh.
 
 ## Cấu trúc mã nguồn

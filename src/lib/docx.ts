@@ -1,9 +1,10 @@
 // Đọc tệp Word (.docx) ngay trên trình duyệt thành văn bản để tách câu hỏi.
-//  - Công thức Equation -> LaTeX $...$; chỉ số trên/dưới cũng thành công thức
+//  - Công thức Equation, MathType, Equation 3.0 -> LaTeX $...$; chỉ số trên/dưới cũng thành công thức
 //  - Hình -> [Hình n], kèm dữ liệu ảnh
 //  - Số thứ tự tự động của Word (Câu 1., A., a)) được viết ra
 //  - Chữ cái phương án gạch chân, tô đỏ hoặc tô nền -> thêm dấu * (đáp án đúng)
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
+import { mathTypeTex, uniTex } from './mathtype.ts'
 
 export const UNREAD_MATH = '[công thức không đọc được]'
 export const UNREAD_IMG = '[hình không đọc được]'
@@ -26,9 +27,10 @@ function mathText(t: string, plain: boolean) {
   const s = t.trim()
   if (FN.test(s)) return `\\${s} `
   // Chữ có dấu hoặc cụm từ thường phải đặt trong \text{} để không bị in nghiêng dính liền
-  if (plain ? /[A-Za-zÀ-ỹ]{2,}/.test(t) : /[À-ÖØ-öø-ỹ]/.test(t)) return `\\text{${escTex(t)}}`
-  return escTex(t)
+  if (plain ? /[A-Za-zÀ-ỹ]{2,}/.test(t) : /[À-ÖØ-öø-ỹ]/.test(t)) return t.split(/([→←↔⇒⇔⇌⇄∈∉≤≥≠≈±×÷∞⊥∥∠Δ-ω]+)/).map((x, i) => (x && (i % 2 ? uniTex(x) : `\\text{${escTex(x)}}`))).join('')
+  return uniTex(escTex(t))
 }
+const decimal = (s: string) => s.replace(/(\d),(?=\d)/g, '$1{,}') // 0,5 không bị giãn thành "0, 5"
 export function tex(e: Element | undefined): string {
   if (!e) return ''
   const arg = (n: string) => tex(kid(e, n)), all = () => kids(e).map(tex).join('')
@@ -81,7 +83,7 @@ export async function readDocx(file: File): Promise<{ text: string; images: Blob
   if (/\.doc$/i.test(file.name)) throw new Error('Đây là tệp Word đời cũ (.doc). Hãy mở bằng Word, chọn Save As, kiểu Word Document (.docx) rồi thử lại.')
   if (file.size > 30e6) throw new Error('Tệp lớn quá 30 MB. Hãy tách nhỏ đề rồi thử lại.')
   let zip: Record<string, Uint8Array>
-  try { zip = unzipSync(new Uint8Array(await file.arrayBuffer()), { filter: (f) => /^word\/((document|numbering|styles)\.xml|_rels\/document\.xml\.rels|media\/)/.test(f.name) }) } catch { throw new Error('Không mở được tệp. Hãy kiểm tra đây có phải tệp .docx không.') }
+  try { zip = unzipSync(new Uint8Array(await file.arrayBuffer()), { filter: (f) => /^word\/((document|numbering|styles)\.xml|_rels\/document\.xml\.rels|media\/|embeddings\/[^/]+\.bin$)/.test(f.name) }) } catch { throw new Error('Không mở được tệp. Hãy kiểm tra đây có phải tệp .docx không.') }
   const xml = (n: string) => (zip[n] ? new DOMParser().parseFromString(strFromU8(zip[n]), 'application/xml').documentElement : null)
   const doc = xml('word/document.xml')
   if (!doc) throw new Error('Tệp Word không có nội dung.')
@@ -118,10 +120,13 @@ export async function readDocx(file: File): Promise<{ text: string; images: Blob
     return (val(level(lv), 'lvlText') ?? '').replace(/%(\d)/g, (_, d) => fmtNum(c[d - 1] ?? start(d - 1), val(level(d - 1), 'numFmt') ?? 'decimal'))
   }
 
-  function picture(id?: string, math = false): string {
+  const part = (id?: string) => { const t = id ? rels.get(id) : undefined; return t ? zip['word/' + t.replace(/^\/?(word\/)?/, '')] : undefined }
+  const math = (t: string) => { const m = decimal(t.replace(/\s*\n\s*/g, ' ').trim()); return m && `$${m}$` }
+  function picture(id?: string): string {
     const target = id ? rels.get(id) : undefined, ext = target?.split('.').pop()?.toLowerCase() ?? ''
-    const data = target && zip['word/' + target.replace(/^\/?(word\/)?/, '')]
-    if (!data || !MIME[ext]) return math || /^(wmf|emf)$/.test(ext) ? UNREAD_MATH : UNREAD_IMG
+    const data = part(id)
+    if (data && /^(wmf|emf)$/.test(ext)) { const t = mathTypeTex(data); return t == null ? UNREAD_IMG : math(t) }
+    if (!data || !MIME[ext]) return UNREAD_IMG
     images.push(new Blob([data as BlobPart], { type: MIME[ext] }))
     return `[Hình ${images.length}]`
   }
@@ -143,13 +148,14 @@ export async function readDocx(file: File): Promise<{ text: string; images: Blob
           }
           case 'tab': run.push({ t: '\t', hot: false }); break
           case 'br': case 'cr': run.push({ t: '\n', hot: false }); break
+          case 'instrText': if (/^\s*EQ\s/i.test(x.textContent ?? '')) run.push({ t: UNREAD_MATH, hot: false }); break // công thức gõ bằng mã trường EQ
           case 'noBreakHyphen': run.push({ t: '-', hot }); break
           case 'sym': run.push({ t: symbol(x), hot }); break
           case 'drawing': case 'pict': case 'object': case 'AlternateContent': run.push(...graphic(x)); break
         }
         out.push(...run); break
       }
-      case 'oMath': { const m = tex(c).replace(/\s*\n\s*/g, ' ').trim(); if (m) out.push({ t: `$${m}$`, hot: false }); break }
+      case 'oMath': out.push({ t: math(tex(c)), hot: false }); break
       case 'del': case 'moveFrom': case 'pPr': break
       default: inline(c, out)
     }
@@ -161,7 +167,13 @@ export async function readDocx(file: File): Promise<{ text: string; images: Blob
       return a.some((s) => s.t !== UNREAD_IMG) ? a : from('Fallback').length ? from('Fallback') : a
     }
     const find = (n: string) => Array.from(x.getElementsByTagNameNS('*', n))
-    if (x.localName === 'object') { const i = find('imagedata')[0]; return [{ t: picture(attr(i, 'id'), true), hot: false }] }
+    const ole = find('OLEObject')[0]
+    if (ole) { // MathType hoặc Equation 3.0; nếu đối tượng hỏng thì thử lấy công thức cất trong ảnh xem trước
+      const data = part(attr(ole, 'id')), t = data && mathTypeTex(data)
+      if (t != null) return [{ t: math(t), hot: false }]
+      const p = picture(attr(find('imagedata')[0], 'id'))
+      return [{ t: p === UNREAD_IMG && /^(Equation|MathType)/i.test(attr(ole, 'ProgID') ?? '') ? UNREAD_MATH : p, hot: false }]
+    }
     const ids = [...find('blip').map((b) => attr(b, 'embed')), ...find('imagedata').map((b) => attr(b, 'id'))]
     return (ids.length ? ids.map((i) => picture(i)) : [UNREAD_IMG]).map((t) => ({ t, hot: false }))
   }
