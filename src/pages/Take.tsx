@@ -1,0 +1,161 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useNavigate, useParams } from 'react-router-dom'
+import { CloudOff, CloudUpload, Cloud, ListChecks } from 'lucide-react'
+import { ApiError, rpc, type Answer, type Answers, type PaperQ } from '../lib/api'
+import { clock } from '../lib/util'
+import { AnswerSheet, isDone, Paper } from '../components/question'
+import { ask, Failed, Loading, Modal, toastError } from '../components/ui'
+
+interface Attempt { id: string; title: string; subject: string; deadline: string; server_now: string; submitted: boolean; answers: Answers; blur_count: number; questions: PaperQ[] }
+/** Đề vừa nhận khi bấm "Bắt đầu", chuyển thẳng sang trang làm bài để khỏi tải lần hai */
+export const handoff: { attempt: Attempt | null } = { attempt: null }
+type Sync ='saved' | 'saving' | 'dirty' | 'offline'
+
+const canon = (a: Answers) => JSON.stringify(Object.keys(a).sort().map((k) => [k, a[k]]))
+const key = (id: string) => `onluyen.bai.${id}`
+/** Bản sao trên máy. Chỉ dùng thay bản máy chủ nếu máy chủ chưa đổi kể từ lần đồng bộ cuối (tránh ghi đè bài làm trên máy khác). */
+function restore(id: string, server: Answers): Answers {
+  try {
+    const b = JSON.parse(localStorage.getItem(key(id)) ?? 'null')
+    if (!b) return server
+    return b.base === canon(server) ? b.answers : { ...b.answers, ...server }
+  } catch { return server }
+}
+
+export default function Take() {
+  const { id = '' } = useParams()
+  const [a, setA] = useState<Attempt | null>(null), [err, setErr] = useState(''), nav = useNavigate()
+  const load = useCallback(async () => {
+    setErr('')
+    try {
+      const given = handoff.attempt?.id === id ? handoff.attempt : null
+      handoff.attempt = null
+      const d = given ?? await rpc<Attempt>('get_attempt', { p_id: id }, { retries: 5 })
+      if (d.submitted) { localStorage.removeItem(key(id)); return nav(`/ket-qua/${id}`, { replace: true }) }
+      setA(d)
+    } catch (e) { setErr((e as Error).message) }
+  }, [id])
+  useEffect(() => { load() }, [load])
+  if (err) return <main className="center"><Failed error={err} retry={load} /></main>
+  if (!a) return <main className="center"><Loading /></main>
+  return <Room a={a} />
+}
+
+function Room({ a }: { a: Attempt }) {
+  const nav = useNavigate()
+  const first = useMemo(() => restore(a.id, a.answers), [a])
+  const [answers, setAnswers] = useState<Answers>(first)
+  const [flags, setFlags] = useState<Set<number>>(new Set())
+  const [sync, setSync] = useState<Sync>('saved')
+  const [ending, setEnding] = useState<'' | 'sending' | 'failed'>('')
+  const [sheet, setSheet] = useState(false)
+  const offset = useMemo(() => +new Date(a.server_now) - Date.now(), [a]) // lệch giờ giữa máy học sinh và máy chủ
+  const deadline = +new Date(a.deadline)
+
+  const cur = useRef(first), base = useRef(canon(a.answers)), blur = useRef(a.blur_count)
+  const dirty = useRef(false), flying = useRef(false), timer = useRef(0), ended = useRef(false)
+
+  const finish = useCallback(() => {
+    ended.current = true; dirty.current = false
+    localStorage.removeItem(key(a.id))
+    nav(`/ket-qua/${a.id}`, { replace: true })
+  }, [a.id])
+
+  const push = useCallback(async () => {
+    clearTimeout(timer.current); timer.current = 0
+    if (flying.current || ended.current || !dirty.current) return
+    flying.current = true; dirty.current = false; setSync('saving')
+    const sent = cur.current
+    let wait = 0
+    try {
+      const r = await rpc('save_answers', { p_id: a.id, p_answers: sent, p_blur: blur.current })
+      if (r.submitted) return finish()
+      base.current = canon(sent)
+      localStorage.setItem(key(a.id), JSON.stringify({ base: base.current, answers: cur.current }))
+      setSync(dirty.current ? 'dirty' : 'saved')
+    } catch (e) {
+      dirty.current = true; setSync('offline'); wait = 5000
+      if (e instanceof ApiError && !e.offline) toastError(e)
+    } finally { flying.current = false }
+    if (dirty.current && !ended.current) schedule(wait)
+  }, [a.id])
+  // Gom thay đổi 3-6 giây rồi mới gửi, lệch ngẫu nhiên để 200 máy không gửi cùng một lúc
+  const schedule = useCallback((extra = 0) => {
+    if (!timer.current) timer.current = window.setTimeout(push, 3000 + Math.random() * 3000 + extra)
+  }, [push])
+
+  const change = useCallback((qid: number, v: Answer | null) => {
+    if (ended.current) return
+    const next = { ...cur.current }
+    if (v == null) delete next[qid]; else next[qid] = v
+    cur.current = next; dirty.current = true
+    setAnswers(next); setSync((s) => (s === 'offline' ? s : 'dirty'))
+    try { localStorage.setItem(key(a.id), JSON.stringify({ base: base.current, answers: next })) } catch { /* bộ nhớ máy đầy */ }
+    schedule()
+  }, [a.id, schedule])
+  const flag = useCallback((qid: number) => setFlags((f) => { const n = new Set(f); n.has(qid) ? n.delete(qid) : n.add(qid); return n }), [])
+
+  const submit = useCallback(async () => {
+    ended.current = true; clearTimeout(timer.current); setEnding('sending')
+    try {
+      await rpc('submit_attempt', { p_id: a.id, p_answers: cur.current, p_blur: blur.current }, { retries: 6 })
+      finish()
+    } catch (e) { setEnding('failed'); toastError(e) }
+  }, [a.id, finish])
+
+  useEffect(() => {
+    if (canon(first) !== base.current) { dirty.current = true; schedule() }
+    const hide = () => { if (document.hidden && !ended.current) { blur.current++; dirty.current = true; push() } }
+    const online = () => push()
+    const leave = (e: BeforeUnloadEvent) => { if (dirty.current && !ended.current) e.preventDefault() }
+    document.addEventListener('visibilitychange', hide); addEventListener('online', online); addEventListener('beforeunload', leave)
+    return () => {
+      clearTimeout(timer.current)
+      document.removeEventListener('visibilitychange', hide); removeEventListener('online', online); removeEventListener('beforeunload', leave)
+    }
+  }, [])
+
+  const done = a.questions.filter((q) => isDone(q, answers[q.id])).length, total = a.questions.length
+  const confirm = async () => {
+    const miss = total - done
+    const body = (miss ? `Em còn ${miss} câu chưa trả lời xong.\n` : 'Em đã trả lời đủ các câu.\n') + (flags.size ? `Có ${flags.size} câu em đánh dấu xem lại.\n` : '') + 'Sau khi nộp, em không sửa được bài nữa.'
+    if (await ask('Nộp bài?', body, 'Nộp bài', miss > 0)) submit()
+  }
+  const S = { saved: [Cloud, 'Đã lưu'], saving: [CloudUpload, 'Đang lưu'], dirty: [CloudUpload, 'Đang lưu'], offline: [CloudOff, 'Mất mạng, đã giữ bài trên máy'] } as const
+  const [Icon, text] = S[sync]
+  return (
+    <div className="take">
+      <header className="exam-bar">
+        <div className="exam-name"><strong>{a.title}</strong><span className={'sync ' + sync} role="status"><Icon size={15} />{text}</span></div>
+        <Timer deadline={deadline} offset={offset} onEnd={submit} stop={!!ending} />
+        <button className="btn chalk" onClick={confirm} disabled={!!ending}>Nộp bài</button>
+        <div className="bar-progress" style={{ transform: `scaleX(${done / total})` }} />
+      </header>
+      <main className="exam-grid">
+        <Paper questions={a.questions} answers={answers} onChange={change} flags={flags} onFlag={flag} />
+        <aside className="sheet-side"><h2>Phiếu trả lời <small>{done}/{total} câu</small></h2><AnswerSheet questions={a.questions} answers={answers} flags={flags} /></aside>
+      </main>
+      <button className="sheet-open" onClick={() => setSheet(true)}><ListChecks size={20} />Phiếu trả lời {done}/{total}</button>
+      {sheet && <Modal title={`Phiếu trả lời ${done}/${total}`} onClose={() => setSheet(false)}><AnswerSheet questions={a.questions} answers={answers} flags={flags} onJump={() => setSheet(false)} /></Modal>}
+      {ending && <div className="ending" role="alertdialog" aria-label="Nộp bài"><div>
+        {ending === 'sending' ? <><Loading /><h2>Đang nộp bài</h2><p>Em giữ nguyên trang này trong giây lát.</p></> :
+          <><h2>Chưa gửi được bài</h2><p>Bài làm vẫn được giữ trên máy. Hãy kiểm tra mạng rồi bấm gửi lại ngay.</p><button className="btn primary big" onClick={submit}>Gửi lại bài</button></>}
+      </div></div>}
+    </div>
+  )
+}
+
+function Timer({ deadline, offset, onEnd, stop }: { deadline: number; offset: number; onEnd: () => void; stop: boolean }) {
+  const left = () => (deadline - (Date.now() + offset)) / 1000
+  const [s, setS] = useState(left)
+  useEffect(() => {
+    if (stop) return
+    let end = 0
+    const t = setInterval(() => {
+      const x = left(); setS(x)
+      if (x <= 0) { clearInterval(t); end = window.setTimeout(onEnd, Math.random() * 4000) } // tản đều lượt nộp khi cả phòng hết giờ
+    }, 500)
+    return () => { clearInterval(t); clearTimeout(end) }
+  }, [stop, onEnd])
+  return <div className={'timer' + (s < 60 ? ' last' : s < 300 ? ' soon' : '')} role="timer" aria-label="Thời gian còn lại">{clock(s)}</div>
+}

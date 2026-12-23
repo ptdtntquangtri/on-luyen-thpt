@@ -1,0 +1,197 @@
+// Kiểm thử phần lõi: phân quyền, chấm điểm, thu bài, 200 học sinh. Chạy: npm test
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
+import { createDb } from './db.mjs'
+
+// Hai phần độc lập (mỗi phần một cơ sở dữ liệu riêng) chạy song song cho nhanh.
+const PART = process.argv[2]
+if (!PART) {
+  const codes = await Promise.all(['core', 'load'].map((p) => new Promise((ok) => {
+    let out = ''
+    const c = spawn(process.execPath, [fileURLToPath(import.meta.url), p])
+    c.stdout.on('data', (d) => (out += d)); c.stderr.on('data', (d) => (out += d))
+    c.on('close', (code) => { console.log(out); ok(code) })
+  })))
+  process.exit(codes.some(Boolean) ? 1 : 0)
+}
+
+const ctx = await createDb()
+const { db, rpc } = ctx
+let n = 0
+const test = async (name, fn) => { await fn(); n++; console.log('  ✓', name) }
+const fails = (p, re) => assert.rejects(p, (e) => { assert.match(e.message, re); return true })
+const login = async (u, p = 'matkhau1') => (await rpc('login', { p_username: u, p_password: p })).token
+
+await db.query(`select app.create_admin('Admin', 'admin123')`)
+const admin = await login('admin', 'admin123')
+await rpc('import_users', { p_token: admin, p_role: 'teacher', p_rows: ['gv1', 'gv2'].map((u) => ({ username: u, full_name: u, password: 'matkhau1' })) })
+const all = Array.from({ length: 200 }, (_, i) => `hs${i + 1}`)
+const names = PART === 'load' ? all : [...all.slice(0, 8), 'hs200']
+for (let i = 0; i < names.length; i += 40)
+  await rpc('import_users', { p_token: admin, p_role: 'student', p_rows: names.slice(i, i + 40).map((u) => ({ username: u, full_name: u, password: 'matkhau1', class: '12A1' })) })
+const gv = await login('gv1'), gv2 = await login('gv2')
+const cat = await rpc('catalog', { p_token: gv })
+const subject_id = cat.subjects[0].id, classId = cat.classes[0].id
+const base = { subject_id, grade: 12 }
+const Q = [
+  { ...base, type: 'mcq', content: 'm1', options: ['đúng', 's1', 's2', 's3'], answer: 0 },
+  { ...base, type: 'mcq', content: 'm2', options: ['s1', 's2', 'đúng', 's3'], answer: 2 },
+  { ...base, type: 'tf', content: 't1', options: ['Đ1', 'S1', 'Đ2', 'S2'], answer: [true, false, true, false] },
+  { ...base, type: 'short', content: 's1', answer: ['1,5', 'hà nội'], explanation: 'BIMAT' },
+]
+const { ids } = await rpc('save_questions', { p_token: gv, p_rows: Q })
+const mkExam = async (d = {}) => {
+  const { id } = await rpc('save_exam', { p_token: gv, p_data: { title: 'KT', subject_id, question_ids: ids, show_result: 'review', class_ids: [classId], ...d } })
+  await rpc('set_exam_status', { p_token: gv, p_id: id, p_status: 'open' })
+  return rpc('get_exam', { p_token: gv, p_id: id })
+}
+// Trả lời đúng theo thứ tự đã xáo trộn; tfOk = số ý đúng
+const solve = (a, tfOk = 4, shortAns = '1.50') => Object.fromEntries(a.questions.map((q) => [q.id,
+  q.type === 'mcq' ? q.options.indexOf('đúng') : q.type === 'tf' ? q.options.map((o, i) => o.startsWith('Đ') === (i < tfOk)) : shortAns]))
+const score = async (tok, id) => (await rpc('get_review', { p_token: tok, p_id: id })).score
+
+if (PART === 'core') {
+console.log('Tài khoản và phân quyền')
+await test('không đọc được bảng trực tiếp', () => fails(db.transaction(async (tx) => { await tx.exec('set local role anon'); await tx.query('select * from app.users') }), /permission denied/))
+await test('không gọi được hàm nội bộ', () => fails(db.transaction(async (tx) => { await tx.exec('set local role anon'); await tx.query(`select app.create_admin('x12','x123456')`) }), /permission denied/))
+await test('sai mật khẩu bị từ chối, sai 8 lần bị khóa tạm', async () => {
+  for (let i = 0; i < 8; i++) assert.match((await rpc('login', { p_username: 'hs200', p_password: 'sai' })).error, /không đúng/)
+  assert.match((await rpc('login', { p_username: 'hs200', p_password: 'matkhau1' })).error, /2 phút/)
+  await db.query(`update app.users set locked_until = null where username = 'hs200'`)
+  assert.ok(await login('hs200'))
+})
+await test('học sinh đăng nhập máy khác thì máy cũ bị thoát', async () => {
+  const a = await login('hs1'); await login('hs1')
+  await assert.rejects(rpc('me', { p_token: a }), (e) => e.code === 'PT401')
+})
+const s1 = await login('hs1')
+await test('học sinh không gọi được API của giáo viên/quản trị', async () => {
+  for (const f of ['list_users', 'list_questions', 'list_exams', 'catalog', 'dashboard']) await assert.rejects(rpc(f, { p_token: s1 }), (e) => e.code === 'PT403')
+})
+await test('giáo viên không tạo được tài khoản, không đổi mật khẩu quản trị', async () => {
+  await assert.rejects(rpc('save_user', { p_token: gv, p_data: {} }), (e) => e.code === 'PT403')
+  const me = await rpc('me', { p_token: admin })
+  await fails(rpc('reset_password', { p_token: gv, p_id: me.id, p_password: 'abcdef1' }), /Không tìm thấy/)
+})
+await test('nhập danh sách: báo lỗi từng dòng, giữ dòng đúng', async () => {
+  const r = await rpc('import_users', { p_token: admin, p_role: 'student', p_rows: [
+    { username: 'hs1', full_name: 'Trùng', password: 'matkhau1' }, { username: 'khac', full_name: 'Khác', password: 'matkhau1', class: '11B2' }] })
+  assert.equal(r.created, 1); assert.equal(r.errors.length, 1)
+})
+
+console.log('Câu hỏi và đề thi')
+await test('từ chối câu hỏi thiếu đáp án', async () => {
+  await fails(rpc('save_questions', { p_token: gv, p_rows: [{ ...Q[0], answer: null }] }), /đáp án/)
+  await fails(rpc('save_questions', { p_token: gv, p_rows: [{ ...Q[2], answer: [true] }] }), /4 ý/)
+  await fails(rpc('save_questions', { p_token: gv, p_rows: [{ ...Q[3], answer: [] }] }), /đáp án/)
+  await fails(rpc('save_questions', { p_token: gv, p_rows: [Q[0], { ...Q[0], content: '' }] }), /Câu 2/)
+})
+const ex = await mkExam({ pts_mcq: 0.25, pts_tf: 1, pts_short: 0.5 }) // tổng 2 điểm, quy về thang 10
+await test('giáo viên khác không xem/sửa được đề và câu hỏi riêng', async () => {
+  await fails(rpc('get_exam', { p_token: gv2, p_id: ex.id }), /Không tìm thấy/)
+  await fails(rpc('save_questions', { p_token: gv2, p_rows: [{ ...Q[0], id: ids[0] }] }), /của mình/)
+  await fails(rpc('save_exam', { p_token: gv2, p_data: { title: 'x', subject_id, question_ids: ids } }), /không được dùng/)
+  assert.equal((await rpc('list_questions', { p_token: gv2 })).total, 0)
+})
+await test('học sinh khác lớp không vào được', async () => fails(rpc('exam_info', { p_token: await login('khac'), p_code: ex.code }), /không dành cho lớp/))
+
+console.log('Làm bài và chấm điểm')
+const a1 = await rpc('start_attempt', { p_token: s1, p_code: ex.code.toLowerCase() })
+await test('đề gửi cho học sinh không chứa đáp án', () => {
+  const t = JSON.stringify(a1); assert.ok(!/"answer"|"explanation"|BIMAT|"ratio"/.test(t))
+  assert.deepEqual(a1.questions.map((q) => q.type), ['mcq', 'mcq', 'tf', 'short'])
+})
+await test('vào lại đúng bài đang làm, giữ câu trả lời đã lưu', async () => {
+  await rpc('save_answers', { p_token: s1, p_id: a1.id, p_answers: { [ids[0]]: 1 }, p_blur: 2 })
+  const b = await rpc('start_attempt', { p_token: s1, p_code: ex.code })
+  assert.equal(b.id, a1.id); assert.deepEqual(b.answers, { [ids[0]]: 1 }); assert.deepEqual(b.questions, a1.questions)
+})
+await test('chưa nộp thì không xem được đáp án; học sinh khác không xem được bài', async () => {
+  await fails(rpc('get_review', { p_token: s1, p_id: a1.id }), /chưa được nộp/)
+  await fails(rpc('get_attempt', { p_token: await login('hs2'), p_id: a1.id }), /Không tìm thấy/)
+})
+await test('làm đúng hết được 10 điểm, "1.50" khớp "1,5"', async () => {
+  await rpc('submit_attempt', { p_token: s1, p_id: a1.id, p_answers: solve(a1) })
+  const r = await rpc('get_review', { p_token: s1, p_id: a1.id })
+  assert.equal(Number(r.score), 10)
+  for (const q of r.questions) if (q.type !== 'short') assert.deepEqual(q.given, q.answer)
+})
+await test('nộp lần hai không đổi kết quả; hết lượt thì không làm lại được', async () => {
+  await rpc('submit_attempt', { p_token: s1, p_id: a1.id, p_answers: {} })
+  assert.equal(Number(await score(s1, a1.id)), 10)
+  await fails(rpc('start_attempt', { p_token: s1, p_code: ex.code }), /hết số lượt/)
+})
+await test('thang điểm Đúng/Sai 0 - 0,1 - 0,25 - 0,5 - 1', async () => {
+  const e = await mkExam({ question_ids: [ids[2]], max_attempts: 9 })
+  for (const [k, want] of [[0, 0], [1, 1], [2, 2.5], [3, 5], [4, 10]]) {
+    const a = await rpc('start_attempt', { p_token: s1, p_code: e.code })
+    await rpc('submit_attempt', { p_token: s1, p_id: a.id, p_answers: solve(a, k) })
+    assert.equal(Number(await score(s1, a.id)), want)
+  }
+})
+await test('dữ liệu bài làm bất thường không làm hỏng việc thu bài', async () => {
+  const e = await mkExam({ max_attempts: 9 })
+  for (const v of [1e99, -1, 'x', [], {}, null, [1, 2, 3, 4], '9'.repeat(5000)]) {
+    const a = await rpc('start_attempt', { p_token: s1, p_code: e.code })
+    await rpc('submit_attempt', { p_token: s1, p_id: a.id, p_answers: Object.fromEntries(ids.map((i) => [i, v])) })
+    assert.equal(Number(await score(s1, a.id)), 0)
+  }
+})
+await test('hết giờ: tự thu bài đã lưu, không nhận đáp án gửi muộn', async () => {
+  const s = await login('hs3'), a = await rpc('start_attempt', { p_token: s, p_code: ex.code })
+  await rpc('save_answers', { p_token: s, p_id: a.id, p_answers: { [ids[3]]: '1,5' } })
+  await db.query(`update app.attempts set deadline = now() - interval '5 minutes' where id = $1`, [a.id])
+  await rpc('submit_attempt', { p_token: s, p_id: a.id, p_answers: solve(a) })
+  assert.equal(Number(await score(s, a.id)), 2.5) // 0,5/2 điểm
+})
+await test('giáo viên đóng đề: thu mọi bài đang làm', async () => {
+  const e = await mkExam({ show_result: 'review_after_close' }), s = await login('hs4')
+  const a = await rpc('start_attempt', { p_token: s, p_code: e.code })
+  const done = await login('hs5'), b = await rpc('start_attempt', { p_token: done, p_code: e.code })
+  await rpc('submit_attempt', { p_token: done, p_id: b.id, p_answers: {} })
+  assert.equal((await rpc('get_review', { p_token: done, p_id: b.id })).questions, null) // chưa đóng: chưa lộ đáp án
+  await rpc('set_exam_status', { p_token: gv, p_id: e.id, p_status: 'closed' })
+  assert.equal((await rpc('save_answers', { p_token: s, p_id: a.id, p_answers: {} })).submitted, true)
+  assert.ok((await rpc('get_review', { p_token: done, p_id: b.id })).questions)
+  await fails(rpc('start_attempt', { p_token: await login('hs6'), p_code: e.code }), /đã đóng/)
+})
+await test('chế độ "không công bố điểm" không lộ điểm', async () => {
+  const e = await mkExam({ show_result: 'none' }), s = await login('hs7'), a = await rpc('start_attempt', { p_token: s, p_code: e.code })
+  await rpc('submit_attempt', { p_token: s, p_id: a.id, p_answers: solve(a) })
+  const r = await rpc('get_review', { p_token: s, p_id: a.id })
+  assert.equal(r.score, null); assert.equal(r.questions, null)
+  assert.equal((await rpc('student_home', { p_token: s })).attempts[0].score, null)
+})
+await test('sửa đáp án rồi chấm lại; khóa thay đổi cấu trúc', async () => {
+  await fails(rpc('save_questions', { p_token: gv, p_rows: [{ ...Q[0], id: ids[0], options: ['a', 'b'], answer: 0 }] }), /không đổi được/)
+  await rpc('save_questions', { p_token: gv, p_rows: [{ ...Q[3], id: ids[3], answer: ['2'] }] })
+  await rpc('regrade_exam', { p_token: gv, p_id: ex.id })
+  assert.equal(Number(await score(s1, a1.id)), 7.5)
+  await rpc('save_questions', { p_token: gv, p_rows: [{ ...Q[3], id: ids[3] }] })
+  await fails(rpc('save_exam', { p_token: gv, p_data: { ...ex, question_ids: [ids[0]] } }), /không thay đổi được danh sách/)
+})
+
+} else {
+console.log('200 học sinh cùng lúc')
+await test('cùng đăng nhập, vào thi, lưu bài, nộp bài - không mất bài nào', async () => {
+  const e = await mkExam(), lat = []
+  const timed = async (f) => { const t = performance.now(); const r = await f(); lat.push(performance.now() - t); return r }
+  const t0 = performance.now()
+  const toks = await Promise.all(names.map((u) => login(u)))
+  const at = await Promise.all(toks.flatMap((t) => [0, 1].map(() => rpc('start_attempt', { p_token: t, p_code: e.code })))) // bấm đúp
+  const mine = at.filter((_, i) => i % 2 === 0)
+  mine.forEach((a, i) => assert.equal(a.id, at[i * 2 + 1].id))
+  for (let k = 0; k < 3; k++) await Promise.all(mine.map((a, i) => rpc('save_answers', { p_token: toks[i], p_id: a.id, p_answers: solve(a, k) })))
+  await Promise.all(mine.map((a, i) => rpc('submit_attempt', { p_token: toks[i], p_id: a.id, p_answers: solve(a, i % 5) })))
+  const secs = (performance.now() - t0) / 1000
+  const r = await timed(() => rpc('exam_results', { p_token: gv, p_id: e.id }))
+  assert.equal(r.rows.length, 200); assert.ok(r.rows.every((x) => x.submitted_at && x.score !== null)); assert.equal(r.absent.length, 0)
+  const want = [5, 5.5, 6.25, 7.5, 10]
+  for (const x of r.rows) assert.equal(Number(x.score), want[(Number(x.username.slice(2)) - 1) % 5])
+  console.log(`    1.400 yêu cầu trong ${secs.toFixed(1)}s; tải bảng điểm ${lat[0].toFixed(0)}ms`)
+  const st = await rpc('exam_stats', { p_token: gv, p_id: e.id }); assert.equal(st.length, 4); assert.equal(Number(st[0].avg), 1)
+})
+}
+console.log(`Đạt ${n} kiểm thử.`)
+await db.close()
