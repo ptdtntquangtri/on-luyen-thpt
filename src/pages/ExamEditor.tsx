@@ -8,7 +8,7 @@ import { MathText } from '../components/question'
 import { Editor, Filters, useQuestionList } from './Questions'
 
 const NEW = { title: '', description: '', kind: 'test', subject_id: 0, grade: 12, duration_min: 50, opens_at: null, closes_at: null, shuffle_questions: true, shuffle_options: true,
-  max_attempts: 1, show_result: 'review_after_close', pts_mcq: 0.25, pts_tf: 1, pts_short: 0.5, class_ids: [] as number[], questions: [] as Question[], has_attempts: false, status: 'draft' }
+  max_attempts: 1, show_result: 'review_after_close', guard: true, max_leaves: 3, pts_mcq: 0.25, pts_tf: 1, pts_short: 0.5, class_ids: [] as number[], questions: [] as Question[], has_attempts: false, status: 'draft' }
 
 export default function ExamEditor() {
   const { id } = useParams(), nav = useNavigate(), [busy, run] = useBusy()
@@ -51,7 +51,7 @@ export default function ExamEditor() {
             <Field label="Khối"><select value={e.grade} onChange={(x) => set({ grade: +x.target.value })}>{[10, 11, 12].map((g) => <option key={g}>{g}</option>)}</select></Field>
           </div>
           <Field label="Mục đích" hint={e.kind === 'test' ? 'Học sinh cần mã hoặc QR để vào.' : 'Hiện sẵn trên trang chính của học sinh các lớp được chọn.'}>
-            <select value={e.kind} onChange={(x) => set({ kind: x.target.value, ...(x.target.value === 'practice' ? { max_attempts: 10, show_result: 'review' } : { max_attempts: 1, show_result: 'review_after_close' }) })}>
+            <select value={e.kind} onChange={(x) => set({ kind: x.target.value, ...(x.target.value === 'practice' ? { max_attempts: 10, show_result: 'review', guard: false } : { max_attempts: 1, show_result: 'review_after_close', guard: true }) })}>
               <option value="test">Kiểm tra</option><option value="practice">Luyện tập</option></select></Field>
           <Field label="Lời dặn học sinh"><textarea rows={2} value={e.description} onChange={(x) => set({ description: x.target.value })} /></Field>
           <fieldset><legend>Lớp được làm {e.class_ids.length ? '' : '(chưa chọn: mọi học sinh có mã đều vào được)'}</legend>
@@ -68,6 +68,11 @@ export default function ExamEditor() {
           <Field label="Sau khi nộp, học sinh xem được"><select value={e.show_result} onChange={(x) => set({ show_result: x.target.value })}>{Object.entries(SHOW).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></Field>
           <label className="check"><input type="checkbox" checked={e.shuffle_questions} onChange={(x) => set({ shuffle_questions: x.target.checked })} />Trộn thứ tự câu trong từng phần</label>
           <label className="check"><input type="checkbox" checked={e.shuffle_options} onChange={(x) => set({ shuffle_options: x.target.checked })} />Trộn thứ tự phương án và các ý</label>
+          <h2>Chống gian lận</h2>
+          <label className="check"><input type="checkbox" checked={e.guard} onChange={(x) => set({ guard: x.target.checked })} />Giám sát màn hình làm bài</label>
+          {e.guard && <Field label="Khi học sinh rời màn hình" hint="Rời màn hình: chuyển tab, mở ứng dụng khác, khóa máy, thoát toàn màn hình hoặc tải lại trang. Bài bị thu nhầm có thể mở lại trong mục Theo dõi và điểm.">
+            <select value={e.max_leaves} onChange={(x) => set({ max_leaves: +x.target.value })}>
+              <option value={0}>Chỉ cảnh báo và ghi nhận</option>{[...new Set([1, 2, 3, 5, 10, e.max_leaves])].filter(Boolean).sort((a, b) => a - b).map((n) => <option key={n} value={n}>{n === 1 ? 'Thu bài ngay lần đầu' : `Cảnh báo, đến lần thứ ${n} thì thu bài`}</option>)}</select></Field>}
           <h2>Điểm mỗi câu</h2>
           <div className="grid3">
             {([['pts_mcq', 'Nhiều phương án'], ['pts_tf', 'Đúng / Sai'], ['pts_short', 'Trả lời ngắn']] as const).map(([k, l]) =>

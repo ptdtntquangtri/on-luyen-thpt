@@ -60,7 +60,7 @@ export async function seed({ db, rpc }) {
     return id
   }
   const exam = await mk({ title: 'Kiểm tra cuối học kỳ I - Toán 12', description: 'Không sử dụng tài liệu. Được dùng máy tính cầm tay.', subject_id: sid('Toán'), grade: 12,
-    duration_min: 45, class_ids: [cid('12A1'), cid('12A2')], question_ids: qToan, max_attempts: 1, show_result: 'review', pts_mcq: 0.5, pts_tf: 1, pts_short: 1 })
+    duration_min: 45, class_ids: [cid('12A1'), cid('12A2')], question_ids: qToan, max_attempts: 1, show_result: 'review_after_close', guard: true, max_leaves: 3, pts_mcq: 0.5, pts_tf: 1, pts_short: 1 })
   await db.query(`update app.exams set code = 'TOAN26' where id = $1`, [exam])
   await mk({ title: 'Luyện tập: Mạng máy tính và Web', kind: 'practice', subject_id: sid('Tin học'), grade: 12, duration_min: 15,
     class_ids: [cid('12A1'), cid('12A2')], question_ids: qTin, max_attempts: 10, show_result: 'review' })
@@ -77,7 +77,7 @@ export async function seed({ db, rpc }) {
       else if (q.type === 'tf') answers[q.id] = q.options.map((o) => src.answer[src.options.indexOf(o)] === (good() || Math.random() < 0.3))
       else answers[q.id] = good() ? src.answer[0] : '7'
     }
-    if (i > 17) await rpc('save_answers', { p_token: t, p_id: a.id, p_answers: Object.fromEntries(Object.entries(answers).slice(0, i - 13)), p_blur: i - 18 })
+    if (i > 17) await rpc('save_answers', { p_token: t, p_id: a.id, p_answers: Object.fromEntries(Object.entries(answers).slice(0, i - 13)), p_blur: (i - 18) % 3 })
     else await rpc('submit_attempt', { p_token: t, p_id: a.id, p_answers: answers, p_blur: i % 5 === 0 ? 2 : 0 })
   }
 }

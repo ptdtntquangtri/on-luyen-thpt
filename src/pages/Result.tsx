@@ -18,6 +18,8 @@ export default function Result() {
   const answers = useMemo(() => Object.fromEntries((qs ?? []).filter((q) => q.given != null).map((q) => [q.id, q.given])) as Answers, [qs])
   if (error) return <Failed error={error} retry={reload} />
   if (!r) return <Loading />
+  const n = { right: 0, part: 0, wrong: 0, blank: 0 }
+  for (const q of qs ?? []) n[q.ratio === 1 ? 'right' : (q.ratio ?? 0) > 0 ? 'part' : q.given == null ? 'blank' : 'wrong']++
   const score = r.score == null ? null : Number(r.score)
   return (
     <>
@@ -28,6 +30,8 @@ export default function Result() {
           <h1>{r.title}</h1>
           <p className="muted">{r.subject} · {r.student}{r.class && ` · ${r.class}`} · lần {r.no}</p>
           <p>Đã nộp lúc {fmtTime(r.submitted_at)}, trả lời {r.answered}/{r.total} câu, làm trong {Math.max(1, Math.round((+new Date(r.submitted_at) - +new Date(r.started_at)) / 60000))} phút.</p>
+          {r.forced && <p className="notice">Bài được thu tự động vì rời màn hình {r.blur_count} lần.</p>}
+          {qs && <p className="tally"><span className="mark right">{n.right} câu đúng</span>{n.part > 0 && <span className="mark part">{n.part} câu đúng một phần</span>}<span className="mark wrong">{n.wrong} câu sai</span>{n.blank > 0 && <span className="mark">{n.blank} câu bỏ trống</span>}</p>}
           {student && score != null && <p><b>{praise(score)}</b></p>}
         </div>
         {qs && <ul className="by-part">{numbering(qs).map((p) => {
@@ -35,10 +39,11 @@ export default function Result() {
           return <li key={p.type}><span>{TYPES[p.type].name}</span><progress max={100} value={pct} aria-label={TYPES[p.type].name} /><b>{pct}%</b></li>
         })}</ul>}
       </section>
-      {!qs ? <Empty title="Chưa xem được đáp án">{r.show_result === 'review_after_close' ? 'Đáp án và lời giải sẽ mở khi thầy cô đóng bài kiểm tra.' : 'Thầy cô không mở đáp án cho bài này.'}</Empty> : (
+      {!qs ? <Empty title="Bài này không mở chi tiết">Thầy cô không công bố câu đúng, câu sai của bài này.</Empty> : (
         // Lọc câu sai bằng CSS để giữ nguyên số thứ tự câu
         <div className={'exam-grid' + (only ? ' only-wrong' : '')}>
           <div>
+            {r.full === false && <p className="notice">Em xem được câu nào đúng, câu nào sai. Đáp án đúng và lời giải sẽ mở khi thầy cô đóng bài kiểm tra.</p>}
             <label className="check"><input type="checkbox" checked={only} onChange={(e) => setOnly(e.target.checked)} />Chỉ hiện câu chưa đúng hoàn toàn</label>
             <Paper questions={qs} answers={answers} review />
           </div>

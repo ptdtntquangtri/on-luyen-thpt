@@ -1,10 +1,11 @@
 import { lazy, Suspense, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
-import { ArrowRight, Clock, QrCode } from 'lucide-react'
+import { ArrowRight, Clock, QrCode, ShieldAlert } from 'lucide-react'
 import { rpc } from '../lib/api'
 import { fmtScore, fmtTime, QTYPES, SHOW, TYPES } from '../lib/util'
 import { Empty, Failed, Loading, Modal, useBusy, useLoad } from '../components/ui'
 import { useAuth } from '../App'
+import { enterFull, exitFull } from '../components/guard'
 import { handoff } from './Take'
 
 const Scanner = lazy(() => import('../components/Scanner'))
@@ -62,7 +63,9 @@ export function ExamIntro() {
   const block = e.open_attempt ? '' : e.status !== 'open' ? 'Bài kiểm tra đã đóng.' : e.opens_at && new Date(e.opens_at) > now ? `Bài mở lúc ${fmtTime(e.opens_at)}.`
     : e.closes_at && new Date(e.closes_at) <= now ? 'Bài kiểm tra đã hết hạn làm.' : !left ? 'Em đã dùng hết số lượt làm bài.' : ''
   const start = () => run(async () => {
-    handoff.attempt = await rpc('start_attempt', { p_code: code }, { retries: 5 })
+    const full = e.guard ? enterFull() : null // trình duyệt chỉ cho mở toàn màn hình ngay lúc bấm nút
+    try { handoff.attempt = await rpc('start_attempt', { p_code: code }, { retries: 5 }) } catch (x) { exitFull(); throw x }
+    await Promise.race([full, new Promise((ok) => setTimeout(ok, 1500))])
     nav(`/bai/${handoff.attempt!.id}`, { replace: true })
   })
   return (
@@ -82,9 +85,15 @@ export function ExamIntro() {
       <ul className="plain">
         <li>Đồng hồ chạy ngay khi em bấm bắt đầu và không dừng lại khi thoát ra.</li>
         <li>Bài làm được lưu tự động. Nếu mất mạng hay tắt máy, em đăng nhập lại để làm tiếp.</li>
-        <li>Hết giờ, hệ thống tự nộp bài. Số lần rời khỏi trang được báo cho thầy cô.</li>
+        <li>Hết giờ, hệ thống tự nộp bài.{!e.guard && ' Số lần rời khỏi trang được báo cho thầy cô.'}</li>
         <li>Kết quả: {SHOW[e.show_result].toLowerCase()}.</li>
       </ul>
+      {e.guard && <section className="rules"><h2><ShieldAlert size={20} />Bài có giám sát màn hình</h2>
+        <ul className="plain">
+          <li>Không chuyển tab, không mở ứng dụng khác, không thoát toàn màn hình, không tải lại trang. Mỗi lần như vậy tính là một lần rời màn hình.</li>
+          <li>{e.max_leaves > 0 ? <>Rời màn hình đến <b>lần thứ {e.max_leaves}</b> thì bài tự nộp ngay.</> : 'Mọi lần rời màn hình đều được báo cho thầy cô.'}</li>
+          <li>Trước khi bắt đầu: tắt thông báo, đóng ứng dụng khác, cắm sạc nếu pin yếu. Không sao chép, dán được trong lúc làm bài.</li>
+        </ul></section>}
       {block ? <><p className="notice">{block}</p><button className="btn" onClick={reload}>Kiểm tra lại</button></>
         : <button className="btn primary big" disabled={busy} onClick={start}>{busy ? 'Đang mở đề…' : e.open_attempt ? 'Làm tiếp bài đang dở' : 'Bắt đầu làm bài'}</button>}
     </article>

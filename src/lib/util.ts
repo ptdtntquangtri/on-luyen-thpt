@@ -16,8 +16,8 @@ export const ROLES = { admin: 'Quản trị viên', teacher: 'Giáo viên', stud
 export const ABC = 'ABCDEF'
 export const STATUS = { draft: 'Bản nháp', open: 'Đang mở', closed: 'Đã đóng' } as Record<string, string>
 export const SHOW = {
-  review_after_close: 'Điểm ngay, đáp án sau khi đóng đề', review: 'Điểm và đáp án ngay sau khi nộp',
-  score: 'Chỉ điểm, không xem đáp án', none: 'Không công bố điểm',
+  review_after_close: 'Điểm, câu đúng sai; đáp án khi đóng đề', review: 'Điểm, câu đúng sai và đáp án ngay',
+  score: 'Chỉ điểm, không xem chi tiết', none: 'Không công bố điểm',
 } as Record<string, string>
 
 export const fmtScore = (n: number | null | undefined) => (n == null ? '–' : Number(n).toLocaleString('vi-VN', { maximumFractionDigits: 2 }))

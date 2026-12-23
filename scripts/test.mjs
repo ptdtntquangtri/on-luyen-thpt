@@ -182,11 +182,42 @@ await test('giáo viên đóng đề: thu mọi bài đang làm', async () => {
   const a = await rpc('start_attempt', { p_token: s, p_code: e.code })
   const done = await login('hs5'), b = await rpc('start_attempt', { p_token: done, p_code: e.code })
   await rpc('submit_attempt', { p_token: done, p_id: b.id, p_answers: {} })
-  assert.equal((await rpc('get_review', { p_token: done, p_id: b.id })).questions, null) // chưa đóng: chưa lộ đáp án
+  const early = await rpc('get_review', { p_token: done, p_id: b.id }) // chưa đóng: biết điểm, câu đúng sai; chưa lộ đáp án
+  assert.equal(early.full, false); assert.equal(early.questions.length, 4); assert.ok(early.questions.every((q) => q.ratio === 0))
+  assert.ok(!/"answer"|"explanation"|BIMAT/.test(JSON.stringify(early)))
   await rpc('set_exam_status', { p_token: gv, p_id: e.id, p_status: 'closed' })
   assert.equal((await rpc('save_answers', { p_token: s, p_id: a.id, p_answers: {} })).submitted, true)
-  assert.ok((await rpc('get_review', { p_token: done, p_id: b.id })).questions)
+  const late = await rpc('get_review', { p_token: done, p_id: b.id }); assert.equal(late.full, true); assert.ok(late.questions.every((q) => q.answer != null))
   await fails(rpc('start_attempt', { p_token: await login('hs6'), p_code: e.code }), /đã đóng/)
+})
+await test('giám sát màn hình: đủ số lần rời đi thì tự thu bài, giáo viên mở lại được', async () => {
+  const e = await mkExam({ guard: true, max_leaves: 2, show_result: 'review_after_close' }), s = await login('hs8')
+  assert.equal((await rpc('exam_info', { p_token: s, p_code: e.code })).guard, true)
+  const a = await rpc('start_attempt', { p_token: s, p_code: e.code }); assert.equal(a.max_leaves, 2)
+  const save = (n, ans = solve(a)) => rpc('save_answers', { p_token: s, p_id: a.id, p_answers: ans, p_blur: n })
+  assert.equal((await save(1)).submitted, false); assert.equal((await save(2)).submitted, true)
+  let r = await rpc('get_review', { p_token: s, p_id: a.id }); assert.equal(r.forced, true); assert.equal(Number(r.score), 10)
+  await save(2, {}); assert.equal(Number(await score(s, a.id)), 10) // sau khi thu không sửa được
+  await fails(rpc('reopen_attempt', { p_token: gv2, p_id: a.id }), /Không tìm thấy/)
+  await assert.rejects(rpc('reopen_attempt', { p_token: s, p_id: a.id }), (x) => x.code === 'PT403')
+  await rpc('reopen_attempt', { p_token: gv, p_id: a.id })
+  const b = await rpc('start_attempt', { p_token: s, p_code: e.code }); assert.equal(b.id, a.id); assert.equal(b.blur_count, 0); assert.deepEqual(b.answers, solve(a))
+  await rpc('submit_attempt', { p_token: s, p_id: a.id, p_answers: solve(a), p_blur: 1 })
+  r = (await rpc('exam_results', { p_token: gv, p_id: e.id })).rows[0]; assert.equal(r.forced, false); assert.equal(r.blur_count, 1)
+  await fails(rpc('reopen_attempt', { p_token: gv, p_id: a.id }), /Chỉ mở lại/)
+})
+await test('tắt giám sát hoặc đặt 0 lần: chỉ ghi nhận, không thu bài', async () => {
+  for (const d of [{ guard: false, max_leaves: 1 }, { guard: true, max_leaves: 0 }]) {
+    const e = await mkExam(d), s = await login('hs8'), a = await rpc('start_attempt', { p_token: s, p_code: e.code })
+    assert.equal((await rpc('save_answers', { p_token: s, p_id: a.id, p_answers: {}, p_blur: 9 })).submitted, false)
+  }
+})
+await test('nâng cấp: chỉ bật giám sát cho bài kiểm tra chưa ai làm', async () => {
+  const fresh = await mkExam({ guard: false }), prac = await mkExam({ kind: 'practice' })
+  await db.exec('alter table app.exams drop column guard, drop column max_leaves; alter table app.attempts drop column forced')
+  await db.exec(await readFile(new URL('../supabase/schema.sql', import.meta.url), 'utf8'))
+  const g = async (id) => (await rpc('get_exam', { p_token: gv, p_id: id })).guard
+  assert.deepEqual([await g(fresh.id), await g(prac.id), await g(ex.id)], [true, false, false])
 })
 await test('chế độ "không công bố điểm" không lộ điểm', async () => {
   const e = await mkExam({ show_result: 'none' }), s = await login('hs7'), a = await rpc('start_attempt', { p_token: s, p_code: e.code })

@@ -156,6 +156,17 @@ on conflict do nothing;
 update app.questions q set topic_id = t.id, topic = '' from app.topics t
  where q.topic_id is null and trim(q.topic) <> '' and t.subject_id = q.subject_id and t.grade = q.grade and lower(t.name) = lower(left(trim(q.topic), 150));
 
+-- Giám sát màn hình làm bài: guard = bật; max_leaves = rời màn hình đến lần thứ mấy thì tự thu bài (0: chỉ ghi nhận)
+do $$ begin
+  if not exists (select 1 from information_schema.columns where table_schema = 'app' and table_name = 'exams' and column_name = 'guard') then
+    alter table app.exams add column guard boolean not null default false,
+      add column max_leaves int not null default 3 check (max_leaves between 0 and 50);
+    -- Bài kiểm tra đã có trước khi nâng cấp: chỉ bật với đề chưa ai làm, không đổi luật giữa chừng
+    update app.exams e set guard = true where kind = 'test' and not exists (select 1 from app.attempts where exam_id = e.id);
+  end if;
+end $$;
+alter table app.attempts add column if not exists forced boolean not null default false; -- bị thu do rời màn hình quá số lần
+
 insert into app.subjects(name) values
   ('Toán'),('Ngữ văn'),('Tiếng Anh'),('Vật lí'),('Hóa học'),('Sinh học'),
   ('Lịch sử'),('Địa lí'),('Giáo dục kinh tế và pháp luật'),('Tin học'),('Công nghệ')
@@ -294,7 +305,7 @@ end $$;
 
 create or replace function app.can_review(e app.exams) returns boolean language sql stable as $$
   select e.show_result = 'review'
-      or (e.show_result = 'review_after_close' and (e.status = 'closed' or e.closes_at < now())) $$;
+      or (e.show_result = 'review_after_close' and (e.status = 'closed' or coalesce(e.closes_at < now(), false))) $$;
 
 create or replace function app.can_score(e app.exams) returns boolean language sql stable
 set search_path = app, pg_temp as $$ select e.show_result <> 'none' $$;
@@ -319,11 +330,16 @@ language sql stable set search_path = app, pg_temp as $$
   from jsonb_array_elements(a.layout) with ordinality l(item, n)
   join questions q on q.id = (l.item->>'q')::bigint $$;
 
+-- Từng câu đúng hay sai, nhưng chưa cho biết đáp án đúng và lời giải (dùng khi đề còn mở cho bạn khác làm)
+create or replace function app.paper_marks(a app.attempts) returns jsonb
+language sql stable set search_path = app, pg_temp as $$
+  select coalesce(jsonb_agg(x - 'answer' - 'explanation' order by n), '[]') from jsonb_array_elements(paper(a, true)) with ordinality t(x, n) $$;
+
 create or replace function app.attempt_payload(p_id uuid) returns jsonb
 language sql stable set search_path = app, pg_temp as $$
   select jsonb_build_object('id', a.id, 'title', e.title, 'subject', s.name, 'code', e.code,
     'started_at', a.started_at, 'deadline', a.deadline, 'server_now', clock_timestamp(),
-    'submitted', a.submitted_at is not null, 'answers', a.answers, 'blur_count', a.blur_count,
+    'submitted', a.submitted_at is not null, 'answers', a.answers, 'blur_count', a.blur_count, 'guard', e.guard, 'max_leaves', e.max_leaves,
     'pts', jsonb_build_object('mcq', e.pts_mcq, 'tf', e.pts_tf, 'short', e.pts_short),
     'questions', case when a.submitted_at is null then paper(a, false) end)
   from attempts a join exams e on e.id = a.exam_id join subjects s on s.id = e.subject_id where a.id = p_id $$;
@@ -816,7 +832,8 @@ begin
     shuffle_options = coalesce((d->>'shuffle_options')::boolean, e.shuffle_options),
     max_attempts = coalesce((d->>'max_attempts')::int, e.max_attempts), show_result = coalesce(d->>'show_result', e.show_result),
     pts_mcq = coalesce((d->>'pts_mcq')::numeric, e.pts_mcq), pts_tf = coalesce((d->>'pts_tf')::numeric, e.pts_tf),
-    pts_short = coalesce((d->>'pts_short')::numeric, e.pts_short)
+    pts_short = coalesce((d->>'pts_short')::numeric, e.pts_short),
+    guard = coalesce((d->>'guard')::boolean, e.guard), max_leaves = coalesce((d->>'max_leaves')::int, e.max_leaves)
   where id = v_id;
 
   delete from exam_classes where exam_id = v_id;
@@ -853,9 +870,9 @@ language plpgsql security definer set search_path = app, extensions, pg_temp as 
 declare u app.users := app.auth(p_token, 'admin','teacher'); e app.exams := app.own_exam(u, p_id); n bigint;
 begin
   insert into exams(owner_id, code, title, description, kind, subject_id, grade, duration_min, shuffle_questions, shuffle_options,
-                    max_attempts, show_result, pts_mcq, pts_tf, pts_short)
+                    max_attempts, show_result, pts_mcq, pts_tf, pts_short, guard, max_leaves)
   values (u.id, new_code(), left(e.title,190) || ' (bản sao)', e.description, e.kind, e.subject_id, e.grade, e.duration_min, e.shuffle_questions,
-          e.shuffle_options, e.max_attempts, e.show_result, e.pts_mcq, e.pts_tf, e.pts_short) returning id into n;
+          e.shuffle_options, e.max_attempts, e.show_result, e.pts_mcq, e.pts_tf, e.pts_short, e.guard, e.max_leaves) returning id into n;
   insert into exam_questions select n, question_id, position from exam_questions where exam_id = e.id;
   return jsonb_build_object('id', n);
 end $$;
@@ -868,11 +885,11 @@ begin
   perform sweep(e.id);
   return jsonb_build_object('server_now', clock_timestamp(),
     'exam', jsonb_build_object('id', e.id, 'title', e.title, 'code', e.code, 'status', e.status, 'duration_min', e.duration_min,
-      'opens_at', e.opens_at, 'closes_at', e.closes_at, 'subject', (select name from subjects where id = e.subject_id),
+      'opens_at', e.opens_at, 'closes_at', e.closes_at, 'guard', e.guard, 'max_leaves', e.max_leaves, 'subject', (select name from subjects where id = e.subject_id),
       'questions', (select count(*) from exam_questions where exam_id = e.id)),
     'rows', (select coalesce(jsonb_agg(jsonb_build_object('id', a.id, 'student_id', us.id, 'full_name', us.full_name, 'username', us.username,
         'class', c.name, 'no', a.no, 'started_at', a.started_at, 'submitted_at', a.submitted_at, 'deadline', a.deadline, 'score', a.score,
-        'answered', (select count(*) from jsonb_object_keys(a.answers)), 'blur_count', a.blur_count) order by c.name, us.full_name, a.no), '[]')
+        'answered', (select count(*) from jsonb_object_keys(a.answers)), 'blur_count', a.blur_count, 'forced', a.forced) order by c.name, us.full_name, a.no), '[]')
       from attempts a join users us on us.id = a.student_id left join classes c on c.id = us.class_id where a.exam_id = e.id),
     'absent', (select coalesce(jsonb_agg(jsonb_build_object('full_name', us.full_name, 'username', us.username, 'class', c.name) order by c.name, us.full_name), '[]')
       from exam_classes ec join users us on us.class_id = ec.class_id and us.role = 'student' and us.is_active join classes c on c.id = ec.class_id
@@ -908,6 +925,21 @@ begin
   select exam_id into x from attempts where id = p_id;
   perform own_exam(u, x);
   delete from attempts where id = p_id;
+  return '{}';
+end $$;
+
+-- Mở lại bài bị thu do rời màn hình (thu nhầm, máy trục trặc): giữ câu đã làm, đồng hồ vẫn chạy theo giờ cũ
+create or replace function public.reopen_attempt(p_token text, p_id uuid) returns jsonb
+language plpgsql security definer set search_path = app, extensions, pg_temp as $$
+declare u app.users := app.auth(p_token, 'admin','teacher'); a app.attempts; e app.exams;
+begin
+  select * into a from attempts where id = p_id for update;
+  e := own_exam(u, a.exam_id);
+  if a.submitted_at is null or not a.forced then raise exception 'Chỉ mở lại được bài bị thu do rời màn hình.'; end if;
+  if e.status <> 'open' or a.deadline <= now() then raise exception 'Bài đã hết giờ hoặc đề đã đóng nên không mở lại được.'; end if;
+  if exists (select 1 from attempts where exam_id = a.exam_id and student_id = a.student_id and submitted_at is null) then
+    raise exception 'Học sinh đang làm một lượt khác của đề này.'; end if;
+  update attempts set submitted_at = null, score = null, detail = null, forced = false, blur_count = 0 where id = p_id;
   return '{}';
 end $$;
 
@@ -951,7 +983,7 @@ language plpgsql stable security definer set search_path = app, extensions, pg_t
 declare u app.users := app.auth(p_token, 'student'); e app.exams := app.exam_for(u, p_code);
 begin
   return jsonb_build_object('code', e.code, 'title', e.title, 'description', e.description, 'kind', e.kind, 'duration_min', e.duration_min,
-    'opens_at', e.opens_at, 'closes_at', e.closes_at, 'status', e.status, 'max_attempts', e.max_attempts, 'show_result', e.show_result,
+    'opens_at', e.opens_at, 'closes_at', e.closes_at, 'status', e.status, 'max_attempts', e.max_attempts, 'show_result', e.show_result, 'guard', e.guard, 'max_leaves', e.max_leaves,
     'server_now', clock_timestamp(), 'subject', (select name from subjects where id = e.subject_id),
     'teacher', (select full_name from users where id = e.owner_id),
     'counts', (select jsonb_object_agg(type, n) from (select q.type, count(*) n from exam_questions eq join questions q on q.id = eq.question_id where eq.exam_id = e.id group by q.type) z),
@@ -1003,7 +1035,9 @@ begin
   if a.id is null then raise exception 'Không tìm thấy bài làm.'; end if;
   if a.submitted_at is null and now() <= a.deadline + interval '60 seconds' and p_answers is not null then
     if jsonb_typeof(p_answers) <> 'object' or length(p_answers::text) > 60000 then raise exception 'Dữ liệu bài làm không hợp lệ.'; end if;
-    update attempts set answers = p_answers, saved_at = now(), blur_count = greatest(blur_count, coalesce(p_blur,0)) where id = p_id returning * into a;
+    update attempts set answers = p_answers, saved_at = now(), blur_count = greatest(blur_count, coalesce(p_blur,0)),
+      forced = exists (select 1 from exams e where e.id = exam_id and e.guard and e.max_leaves > 0 and greatest(blur_count, coalesce(p_blur,0)) >= e.max_leaves)
+     where id = p_id returning * into a;
   end if;
   return a;
 end $$;
@@ -1013,7 +1047,8 @@ language plpgsql security definer set search_path = app, extensions, pg_temp as 
 declare u app.users := app.auth(p_token, 'student'); a app.attempts;
 begin
   a := store_answers(u, p_id, p_answers, p_blur);
-  return jsonb_build_object('submitted', a.submitted_at is not null, 'server_now', clock_timestamp());
+  if a.forced and a.submitted_at is null then perform finalize(p_id); end if; -- rời màn hình quá số lần: thu bài
+  return jsonb_build_object('submitted', a.submitted_at is not null or a.forced, 'server_now', clock_timestamp());
 end $$;
 
 create or replace function public.submit_attempt(p_token text, p_id uuid, p_answers jsonb, p_blur int default 0) returns jsonb
@@ -1043,7 +1078,8 @@ begin
     'answered', (select count(*) from jsonb_object_keys(a.answers)), 'total', jsonb_array_length(a.layout),
     'score', case when sc then a.score end,
     'pts', jsonb_build_object('mcq', e.pts_mcq, 'tf', e.pts_tf, 'short', e.pts_short),
-    'questions', case when rev then paper(a, true) end);
+    'blur_count', a.blur_count, 'forced', a.forced, 'full', rev,
+    'questions', case when rev then paper(a, true) when e.show_result = 'review_after_close' then paper_marks(a) end);
 end $$;
 
 -- ------------------------------------------------------------- QUYỀN GỌI
@@ -1054,7 +1090,7 @@ do $$
 declare f record;
   api text[] := array['login','me','logout','change_password','list_users','save_user','import_users','reset_password','delete_user','catalog','add_topics','rename_topic','delete_topic',
     'save_class','delete_class','save_subject','delete_subject','dashboard','list_questions','save_questions','delete_question','list_exams',
-    'get_exam','save_exam','set_exam_status','delete_exam','duplicate_exam','exam_results','exam_stats','regrade_exam','delete_attempt',
+    'get_exam','save_exam','set_exam_status','delete_exam','duplicate_exam','exam_results','exam_stats','regrade_exam','delete_attempt','reopen_attempt',
     'student_home','exam_info','start_attempt','get_attempt','save_answers','submit_attempt','get_review'];
 begin
   execute 'revoke all on schema app from anon, authenticated';

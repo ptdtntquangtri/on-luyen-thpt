@@ -5,8 +5,9 @@ import { ApiError, rpc, type Answer, type Answers, type PaperQ } from '../lib/ap
 import { clock } from '../lib/util'
 import { AnswerSheet, isDone, Paper } from '../components/question'
 import { ask, Failed, Loading, Modal, toastError } from '../components/ui'
+import { exitFull, Guard } from '../components/guard'
 
-interface Attempt { id: string; title: string; subject: string; deadline: string; server_now: string; submitted: boolean; answers: Answers; blur_count: number; questions: PaperQ[] }
+interface Attempt { id: string; title: string; subject: string; deadline: string; server_now: string; submitted: boolean; answers: Answers; blur_count: number; guard?: boolean; max_leaves?: number; questions: PaperQ[] }
 /** Đề vừa nhận khi bấm "Bắt đầu", chuyển thẳng sang trang làm bài để khỏi tải lần hai */
 export const handoff: { attempt: Attempt | null } = { attempt: null }
 type Sync ='saved' | 'saving' | 'dirty' | 'offline'
@@ -21,6 +22,9 @@ function restore(id: string, server: Answers): Answers {
     return b.base === canon(server) ? b.answers : { ...b.answers, ...server }
   } catch { return server }
 }
+
+/** Số lần rời màn hình ghi trên máy, phòng khi trang bị tắt trước lúc kịp gửi đi */
+const savedBlur = (id: string) => { try { return Number(JSON.parse(localStorage.getItem(key(id)) ?? 'null')?.blur) || 0 } catch { return 0 } }
 
 export default function Take() {
   const { id = '' } = useParams()
@@ -52,11 +56,18 @@ function Room({ a }: { a: Attempt }) {
   const offset = useMemo(() => +new Date(a.server_now) - Date.now(), [a]) // lệch giờ giữa máy học sinh và máy chủ
   const deadline = +new Date(a.deadline)
 
-  const cur = useRef(first), base = useRef(canon(a.answers)), blur = useRef(a.blur_count)
+  const cur = useRef(first), base = useRef(canon(a.answers)), blur = useRef(Math.max(a.blur_count, savedBlur(a.id)))
   const dirty = useRef(false), flying = useRef(false), timer = useRef(0), ended = useRef(false)
 
+  const guard = !!a.guard, max = a.max_leaves ?? 0
+  const [leaves, setLeaves] = useState(blur.current), [cover, setCover] = useState(false)
+  const keep = useCallback(() => {
+    if (ended.current) return
+    try { localStorage.setItem(key(a.id), JSON.stringify({ base: base.current, answers: cur.current, blur: blur.current })) } catch { /* bộ nhớ máy đầy */ }
+  }, [a.id])
+
   const finish = useCallback(() => {
-    ended.current = true; dirty.current = false
+    ended.current = true; dirty.current = false; exitFull()
     localStorage.removeItem(key(a.id))
     nav(`/ket-qua/${a.id}`, { replace: true })
   }, [a.id])
@@ -71,7 +82,7 @@ function Room({ a }: { a: Attempt }) {
       const r = await rpc('save_answers', { p_id: a.id, p_answers: sent, p_blur: blur.current })
       if (r.submitted) return finish()
       base.current = canon(sent)
-      localStorage.setItem(key(a.id), JSON.stringify({ base: base.current, answers: cur.current }))
+      keep()
       setSync(dirty.current ? 'dirty' : 'saved')
     } catch (e) {
       dirty.current = true; setSync('offline'); wait = 5000
@@ -90,7 +101,7 @@ function Room({ a }: { a: Attempt }) {
     if (v == null) delete next[qid]; else next[qid] = v
     cur.current = next; dirty.current = true
     setAnswers(next); setSync((s) => (s === 'offline' ? s : 'dirty'))
-    try { localStorage.setItem(key(a.id), JSON.stringify({ base: base.current, answers: next })) } catch { /* bộ nhớ máy đầy */ }
+    keep()
     schedule()
   }, [a.id, schedule])
   const flag = useCallback((qid: number) => setFlags((f) => { const n = new Set(f); n.has(qid) ? n.delete(qid) : n.add(qid); return n }), [])
@@ -103,15 +114,25 @@ function Room({ a }: { a: Attempt }) {
     } catch (e) { setEnding('failed'); toastError(e) }
   }, [a.id, finish])
 
+  // Một lần rời màn hình: ghi lại, báo máy chủ; đủ số lần thì nộp luôn
+  const leave = useCallback(() => {
+    if (ended.current) return true
+    blur.current++; setLeaves(blur.current); keep(); dirty.current = true
+    if (guard && max > 0 && blur.current >= max) { submit(); return true }
+    push()
+    return false
+  }, [submit, push])
+
   useEffect(() => {
+    if (guard && max > 0 && blur.current >= max) { submit(); return } // đã quá số lần nhưng trang bị tắt trước khi nộp xong
     if (canon(first) !== base.current) { dirty.current = true; schedule() }
-    const hide = () => { if (document.hidden && !ended.current) { blur.current++; dirty.current = true; push() } }
+    const hide = () => { if (document.hidden && !guard) leave() } // có giám sát thì Guard lo
     const online = () => push()
-    const leave = (e: BeforeUnloadEvent) => { if (dirty.current && !ended.current) e.preventDefault() }
-    document.addEventListener('visibilitychange', hide); addEventListener('online', online); addEventListener('beforeunload', leave)
+    const unload = (e: BeforeUnloadEvent) => { if ((dirty.current || guard) && !ended.current) e.preventDefault() }
+    document.addEventListener('visibilitychange', hide); addEventListener('online', online); addEventListener('beforeunload', unload)
     return () => {
       clearTimeout(timer.current)
-      document.removeEventListener('visibilitychange', hide); removeEventListener('online', online); removeEventListener('beforeunload', leave)
+      document.removeEventListener('visibilitychange', hide); removeEventListener('online', online); removeEventListener('beforeunload', unload)
     }
   }, [])
 
@@ -124,9 +145,10 @@ function Room({ a }: { a: Attempt }) {
   const S = { saved: [Cloud, 'Đã lưu'], saving: [CloudUpload, 'Đang lưu'], dirty: [CloudUpload, 'Đang lưu'], offline: [CloudOff, 'Mất mạng, đã giữ bài trên máy'] } as const
   const [Icon, text] = S[sync]
   return (
-    <div className="take">
+    <div className={'take' + (guard ? ' guarded' : '') + (cover ? ' covered' : '')}>
+      {guard && !ending && <Guard max={max} count={leaves} ended={() => ended.current} onLeave={leave} onCover={setCover} />}
       <header className="exam-bar">
-        <div className="exam-name"><strong>{a.title}</strong><span className={'sync ' + sync} role="status"><Icon size={15} />{text}</span></div>
+        <div className="exam-name"><strong>{a.title}</strong><span className={'sync ' + sync} role="status"><Icon size={15} />{text}</span>{guard && leaves > 0 && <span className="leaves">Rời màn hình {leaves}{max > 0 && `/${max}`} lần</span>}</div>
         <Timer deadline={deadline} offset={offset} onEnd={submit} stop={!!ending} />
         <button className="btn chalk" onClick={confirm} disabled={!!ending}>Nộp bài</button>
         <div className="bar-progress" style={{ transform: `scaleX(${done / total})` }} />
@@ -138,7 +160,7 @@ function Room({ a }: { a: Attempt }) {
       <button className="sheet-open" onClick={() => setSheet(true)}><ListChecks size={20} />Phiếu trả lời {done}/{total}</button>
       {sheet && <Modal title={`Phiếu trả lời ${done}/${total}`} onClose={() => setSheet(false)}><AnswerSheet questions={a.questions} answers={answers} flags={flags} onJump={() => setSheet(false)} /></Modal>}
       {ending && <div className="ending" role="alertdialog" aria-label="Nộp bài"><div>
-        {ending === 'sending' ? <><Loading /><h2>Đang nộp bài</h2><p>Em giữ nguyên trang này trong giây lát.</p></> :
+        {ending === 'sending' ? <><Loading /><h2>{guard && max > 0 && leaves >= max ? `Em đã rời màn hình ${leaves} lần, bài được thu` : 'Đang nộp bài'}</h2><p>Em giữ nguyên trang này trong giây lát.</p></> :
           <><h2>Chưa gửi được bài</h2><p>Bài làm vẫn được giữ trên máy. Hãy kiểm tra mạng rồi bấm gửi lại ngay.</p><button className="btn primary big" onClick={submit}>Gửi lại bài</button></>}
       </div></div>}
     </div>

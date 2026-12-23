@@ -29,6 +29,7 @@ interface QProps {
 }
 export const QuestionCard = memo(function QuestionCard({ q, no, value, onChange, review, flagged, onFlag }: QProps) {
   const lock = !onChange, name = `q${q.id}`
+  const keyed = q.answer != null // chưa mở đáp án thì chỉ biết câu đúng hay sai
   const verdict = review && q.ratio != null ? (q.ratio === 1 ? 'right' : q.ratio > 0 ? 'part' : 'wrong') : ''
   return (
     <article className={'q ' + verdict} id={name} aria-label={`${TYPES[q.type].short}, câu ${no}`}>
@@ -47,7 +48,7 @@ export const QuestionCard = memo(function QuestionCard({ q, no, value, onChange,
       {q.type === 'mcq' && (
         <div className="opts" role="radiogroup" aria-label={`Phương án câu ${no}`}>
           {q.options.map((o, i) => {
-            const on = value === i, good = review && q.answer === i, bad = review && on && !good
+            const on = value === i, good = review && (keyed ? q.answer === i : on && q.ratio === 1), bad = review && on && !good
             return (
               <label key={i} className={'opt' + (on ? ' on' : '') + (good ? ' good' : '') + (bad ? ' bad' : '')}>
                 <input type="radio" name={name} checked={on} disabled={lock} onChange={() => onChange?.(q.id, i)} />
@@ -68,7 +69,7 @@ export const QuestionCard = memo(function QuestionCard({ q, no, value, onChange,
                 <span className="tf-label">{'abcd'[i]})</span><div className="tf-text"><MathText text={o} /></div>
                 <div className="tf-pick">
                   {[true, false].map((v) => {
-                    const on = cur === v, good = review && q.answer?.[i] === v, bad = review && on && !good
+                    const on = cur === v, sure = review && (keyed || q.ratio === 1), good = sure && (keyed ? q.answer[i] === v : on), bad = sure && on && !good
                     return (
                       <label key={String(v)} className={'pill' + (on ? ' on' : '') + (good ? ' good' : '') + (bad ? ' bad' : '')}>
                         <input type="radio" name={`${name}-${i}`} checked={on} disabled={lock} onChange={() => {
@@ -92,7 +93,7 @@ export const QuestionCard = memo(function QuestionCard({ q, no, value, onChange,
             <input className={review ? (q.ratio === 1 ? 'good' : 'bad') : ''} value={(value as string) ?? ''} readOnly={lock} maxLength={60}
               autoComplete="off" placeholder={review ? 'Bỏ trống' : 'Nhập đáp án'} onChange={(e) => onChange?.(q.id, e.target.value || null)} />
           </label>
-          {review && q.ratio !== 1 && <span className="key">Đáp án: <b>{(q.answer as string[]).join(' hoặc ')}</b></span>}
+          {review && keyed && q.ratio !== 1 && <span className="key">Đáp án: <b>{(q.answer as string[]).join(' hoặc ')}</b></span>}
         </div>
       )}
       {review && q.explanation && <div className="explain"><b>Lời giải</b><MathText text={q.explanation} /></div>}

@@ -68,6 +68,7 @@ function Share({ e }: { e: any }) {
       <dl className="facts no-print">
         <div><dt>Mở từ</dt><dd>{e.opens_at ? fmtTime(e.opens_at) : 'Khi bấm Mở đề'}</dd></div><div><dt>Đóng lúc</dt><dd>{e.closes_at ? fmtTime(e.closes_at) : 'Khi bấm Đóng'}</dd></div>
         <div><dt>Lượt làm</dt><dd>{e.max_attempts}</dd></div><div><dt>Kết quả</dt><dd>{SHOW[e.show_result]}</dd></div>
+        <div><dt>Giám sát màn hình</dt><dd>{!e.guard ? 'Tắt' : e.max_leaves ? `Thu bài ở lần rời thứ ${e.max_leaves}` : 'Chỉ ghi nhận'}</dd></div>
       </dl>
     </>
   )
@@ -89,8 +90,12 @@ function Results({ id }: { id: number }) {
     if (!await ask('Cho làm lại?', `Bài lần ${r.no} của ${r.full_name} sẽ bị xóa để em có thêm lượt làm.`, 'Xóa bài này', true)) return
     try { await rpc('delete_attempt', { p_id: r.id }); toast('Đã xóa bài làm'); reload() } catch (e) { toastError(e) }
   }
-  const excel = () => saveExcel(`Bang diem ${d.exam.code}.xlsx`, ['STT', 'Họ và tên', 'Tên đăng nhập', 'Lớp', 'Lần làm', 'Điểm', 'Bắt đầu', 'Nộp bài', 'Số câu đã trả lời', 'Số lần rời trang', 'Ghi chú'],
-    [...rows.map((r, i) => [i + 1, r.full_name, r.username, r.class ?? '', r.no, r.score == null ? null : Number(r.score), fmtTime(r.started_at), r.submitted_at ? fmtTime(r.submitted_at) : '', r.answered, r.blur_count, r.submitted_at ? '' : 'Đang làm']),
+  const reopen = async (r: any) => {
+    if (!await ask('Mở lại bài?', `${r.full_name} được làm tiếp từ những câu đã lưu, số lần rời màn hình tính lại từ 0. Đồng hồ vẫn chạy theo giờ cũ.`, 'Mở lại bài')) return
+    try { await rpc('reopen_attempt', { p_id: r.id }); toast('Đã mở lại. Học sinh về trang chính rồi bấm “Làm tiếp”.'); reload() } catch (e) { toastError(e) }
+  }
+  const excel = () => saveExcel(`Bang diem ${d.exam.code}.xlsx`, ['STT', 'Họ và tên', 'Tên đăng nhập', 'Lớp', 'Lần làm', 'Điểm', 'Bắt đầu', 'Nộp bài', 'Số câu đã trả lời', 'Số lần rời màn hình', 'Ghi chú'],
+    [...rows.map((r, i) => [i + 1, r.full_name, r.username, r.class ?? '', r.no, r.score == null ? null : Number(r.score), fmtTime(r.started_at), r.submitted_at ? fmtTime(r.submitted_at) : '', r.answered, r.blur_count, r.forced ? 'Bị thu do rời màn hình' : r.submitted_at ? '' : 'Đang làm']),
       ...absent.map((r, i) => [rows.length + i + 1, r.full_name, r.username, r.class, null, null, '', '', null, null, 'Chưa làm'])]).catch(toastError)
   return (
     <>
@@ -103,13 +108,13 @@ function Results({ id }: { id: number }) {
         </div>
       </div>
       {!rows.length ? <Empty title="Chưa có học sinh vào làm" /> : <div className="table panel"><table>
-        <thead><tr><th>Học sinh</th><th>Lớp</th><th>Tiến độ</th><th className="num">Rời trang</th><th className="num">Điểm</th><th /></tr></thead>
+        <thead><tr><th>Học sinh</th><th>Lớp</th><th>Tiến độ</th><th className="num">Rời màn hình</th><th className="num">Điểm</th><th /></tr></thead>
         <tbody>{rows.map((r) => {
           const left = (+new Date(r.deadline) - now - offset) / 1000
           return <tr key={r.id}><td><strong>{r.full_name}</strong><small>{r.username}{r.no > 1 && ` · lần ${r.no}`}</small></td><td>{r.class}</td>
             <td>{r.submitted_at ? <>Nộp {fmtTime(r.submitted_at)}</> : <span className="doing"><progress max={d.exam.questions} value={r.answered} aria-label="Số câu đã làm" />{r.answered}/{d.exam.questions} câu, còn {clock(left)}</span>}</td>
-            <td className={'num' + (r.blur_count > 2 ? ' warn' : '')}>{r.blur_count}</td><td className="num"><b>{fmtScore(r.score)}</b></td>
-            <td className="row-actions">{r.submitted_at && <Link className="btn link" to={`/ket-qua/${r.id}`}>Xem bài</Link>}<button className="btn link" onClick={() => redo(r)}>Cho làm lại</button></td></tr>
+            <td className={'num' + (r.forced || r.blur_count > 2 ? ' warn' : '')}>{r.blur_count}{r.forced && <small>bị thu bài</small>}</td><td className="num"><b>{fmtScore(r.score)}</b></td>
+            <td className="row-actions">{r.forced && live && left > 0 && <button className="btn link" onClick={() => reopen(r)}>Mở lại bài</button>}{r.submitted_at && <Link className="btn link" to={`/ket-qua/${r.id}`}>Xem bài</Link>}<button className="btn link" onClick={() => redo(r)}>Cho làm lại</button></td></tr>
         })}</tbody></table></div>}
       {absent.length > 0 && <details className="panel"><summary>{absent.length} học sinh chưa vào làm</summary><p>{absent.map((r) => `${r.full_name} (${r.class})`).join(', ')}</p></details>}
     </>
