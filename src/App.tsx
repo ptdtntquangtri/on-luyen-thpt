@@ -1,6 +1,6 @@
 import { createContext, lazy, Suspense, useContext, useEffect, useState } from 'react'
 import { HashRouter, Navigate, NavLink, Outlet, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
-import { BookOpen, ClipboardList, GraduationCap, KeyRound, LayoutDashboard, LogOut, Users as UsersIcon } from 'lucide-react'
+import { BookOpen, ClipboardList, GraduationCap, Tags, KeyRound, LayoutDashboard, LogOut, Users as UsersIcon } from 'lucide-react'
 import { configured, getToken, rpc, setOnExpired, setToken, type User } from './lib/api'
 import { ROLES } from './lib/util'
 import { Empty, Failed, Field, Loading, Modal, Overlays, toast, toastError, useBusy } from './components/ui'
@@ -11,6 +11,7 @@ import Result from './pages/Result'
 
 const Dashboard = lazy(() => import('./pages/Dashboard'))
 const Questions = lazy(() => import('./pages/Questions'))
+const Topics = lazy(() => import('./pages/Topics'))
 const Exams = lazy(() => import('./pages/Exams'))
 const ExamEditor = lazy(() => import('./pages/ExamEditor'))
 const ExamDetail = lazy(() => import('./pages/ExamDetail'))
@@ -67,6 +68,7 @@ export default function App() {
             </> : <Route element={<StaffShell />}>
               <Route index element={<Dashboard />} />
               <Route path="/cau-hoi" element={<Questions />} />
+              <Route path="/chu-de" element={<Topics />} />
               <Route path="/de-thi" element={<Exams />} />
               <Route path="/de-thi/moi" element={<ExamEditor key="new" />} />
               <Route path="/de-thi/:id" element={<ExamDetail />} />
@@ -137,7 +139,7 @@ function StudentShell() {
 function StaffShell() {
   const { user } = useAuth()
   const items = [
-    ['/', 'Tổng quan', LayoutDashboard], ['/de-thi', 'Đề thi', ClipboardList], ['/cau-hoi', 'Ngân hàng câu hỏi', BookOpen],
+    ['/', 'Tổng quan', LayoutDashboard], ['/de-thi', 'Đề thi', ClipboardList], ['/cau-hoi', 'Ngân hàng câu hỏi', BookOpen], ['/chu-de', 'Chủ đề', Tags],
     ['/tai-khoan', user!.role === 'admin' ? 'Tài khoản' : 'Học sinh', UsersIcon],
     ...(user!.role === 'admin' ? [['/lop-mon', 'Lớp và môn học', GraduationCap] as const] : []),
   ] as const

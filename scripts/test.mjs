@@ -1,6 +1,7 @@
 // Kiểm thử phần lõi: phân quyền, chấm điểm, thu bài, 200 học sinh. Chạy: npm test
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
+import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { createDb } from './db.mjs'
 
@@ -95,6 +96,37 @@ await test('giáo viên khác không xem/sửa được đề và câu hỏi ri�
   assert.equal((await rpc('list_questions', { p_token: gv2 })).total, 0)
 })
 await test('học sinh khác lớp không vào được', async () => fails(rpc('exam_info', { p_token: await login('khac'), p_code: ex.code }), /không dành cho lớp/))
+
+console.log('Chủ đề')
+await test('thêm nhiều chủ đề, tên trùng không tạo lại, tách theo môn và khối', async () => {
+  const add = (g, names, t = gv) => rpc('add_topics', { p_token: t, p_subject: subject_id, p_grade: g, p_names: names })
+  assert.equal((await add(12, ['Ham so', '  Tich   phan ', 'HAM SO', ''])).added, 2)
+  assert.equal((await add(11, ['Ham so'])).added, 1)
+  await assert.rejects(add(12, ['x'], s1), (e) => e.code === 'PT403')
+})
+await test('câu hỏi vào đúng chủ đề; sai môn hoặc khối bị từ chối; lọc theo chủ đề', async () => {
+  const tp = (await rpc('catalog', { p_token: gv })).topics, t12 = tp.find((t) => t.name === 'Ham so' && t.grade === 12), t11 = tp.find((t) => t.grade === 11)
+  await fails(rpc('save_questions', { p_token: gv, p_rows: [{ ...Q[0], topic_id: t11.id }] }), /không thuộc môn và khối/)
+  const { ids: [a, b] } = await rpc('save_questions', { p_token: gv, p_rows: [{ ...Q[0], topic_id: t12.id }, { ...Q[1], topic: 'ham so' }] })
+  const r = await rpc('list_questions', { p_token: gv, p_filter: { topic_id: t12.id } })
+  assert.deepEqual(r.rows.map((q) => q.id).sort(), [a, b].sort()); assert.equal(r.rows[0].topic, 'Ham so')
+})
+await test('sửa, xóa, gộp chủ đề đúng quyền', async () => {
+  const get = async () => (await rpc('catalog', { p_token: gv })).topics.filter((t) => t.grade === 12), [h, t] = ['Ham so', 'Tich phan'].map((n) => n)
+  let tp = await get(); const H = tp.find((x) => x.name === h), P = tp.find((x) => x.name === t)
+  await fails(rpc('rename_topic', { p_token: gv2, p_id: H.id, p_name: 'x' }), /người khác tạo/)
+  await fails(rpc('rename_topic', { p_token: gv, p_id: H.id, p_name: 'tich phan' }), /cùng tên/)
+  await fails(rpc('delete_topic', { p_token: gv, p_id: H.id }), /còn câu hỏi/)
+  await rpc('delete_topic', { p_token: gv, p_id: H.id, p_move_to: P.id })
+  tp = await get(); assert.equal(tp.length, 1); assert.equal(tp[0].questions, 2)
+})
+await test('nâng cấp từ bản cũ: chủ đề gõ tay chuyển thành danh mục, không mất câu nào', async () => {
+  const { ids: [a, b] } = await rpc('save_questions', { p_token: gv, p_rows: [Q[0], Q[1]] })
+  await db.query(`update app.questions set topic = case id when $1 then 'Xac suat' else ' xac suat ' end where id in ($1, $2)`, [a, b])
+  await db.exec(await readFile(new URL('../supabase/schema.sql', import.meta.url), 'utf8'))
+  const { rows } = await db.query('select topic_id, topic from app.questions where id in ($1, $2)', [a, b])
+  assert.ok(rows[0].topic_id); assert.equal(rows[0].topic_id, rows[1].topic_id); assert.equal(rows[0].topic, '')
+})
 
 console.log('Làm bài và chấm điểm')
 const a1 = await rpc('start_attempt', { p_token: s1, p_code: ex.code.toLowerCase() })

@@ -55,10 +55,14 @@ GitHub Pages chỉ chứa giao diện. Tài khoản, đề thi và bài làm n�
 
 Theo dõi ở tab **Actions**. Xong, web chạy tại `https://TEN-CUA-BAN.github.io/TEN-KHO/`. Mỗi lần `git push`, web tự kiểm thử rồi cập nhật.
 
+### Khi nâng cấp phiên bản
+
+Nếu `supabase/schema.sql` thay đổi, hãy chạy lại toàn bộ file này trong SQL Editor **trước**, rồi mới `git push`. File chạy lại được nhiều lần, không mất dữ liệu.
+
 ## 3. Tổ chức một bài kiểm tra
 
 1. Quản trị: **Tài khoản > Nhập từ Excel**. Tải danh sách mật khẩu về ngay, vì sau đó không xem lại được.
-2. Giáo viên: **Ngân hàng câu hỏi > Nhập từ Word**, dán đề, kiểm tra phần nhận dạng rồi nhập. Công thức viết dạng LaTeX giữa hai dấu `$`.
+2. Giáo viên: mục **Chủ đề**, chọn môn và khối, dán danh sách chủ đề (mỗi dòng một chủ đề). Sau đó vào **Ngân hàng câu hỏi > Nhập từ Word, Excel**, chọn tệp, kiểm tra phần nhận dạng rồi nhập. Trong cửa sổ nhập có tệp mẫu để tải.
 3. **Đề thi > Tạo đề thi**: chọn câu, lớp, thời gian, rồi **Mở đề**.
 4. Tab **Phát đề > Trình chiếu** để học sinh quét QR.
 5. Tab **Theo dõi và điểm** cập nhật mỗi 10 giây. Hết giờ hệ thống tự thu; bấm **Đóng và thu bài** để thu sớm.
@@ -75,7 +79,8 @@ Câu Đúng/Sai chấm theo thang của Bộ GD&ĐT: đúng 1, 2, 3, 4 ý đư�
 ## 5. Giới hạn cần biết
 
 - Hệ thống trộn đề, trộn phương án, đếm số lần rời trang, và chỉ cho mỗi học sinh đăng nhập một thiết bị. Nó không khóa được máy, nên vẫn cần giám thị.
-- Nhập từ Word lấy phần chữ; hình ảnh và công thức soạn bằng Equation phải thêm lại.
+- Nhập từ Word (.docx) đọc được chữ, hình, công thức Equation, đáp án gạch chân hoặc tô đỏ. Không đọc được công thức MathType, hình vẽ bằng Shapes và tệp .doc cũ; hệ thống sẽ báo những câu này. Mỗi câu lưu một hình, nhiều hình được ghép làm một.
+- Nhập từ Excel (.xlsx) không đọc hình ảnh.
 
 ## Cấu trúc mã nguồn
 

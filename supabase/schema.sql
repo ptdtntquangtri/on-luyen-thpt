@@ -54,7 +54,7 @@ create table if not exists app.questions (
   owner_id    uuid not null references app.users(id),
   subject_id  bigint not null references app.subjects(id),
   grade       int  not null default 12,
-  topic       text not null default '',
+  topic       text not null default '', -- bản cũ; nay dùng topic_id (bảng app.topics)
   level       int  not null default 1 check (level between 1 and 3), -- 1 Biết, 2 Hiểu, 3 Vận dụng
   type        text not null check (type in ('mcq','tf','short')),
   content     text not null check (length(content) between 1 and 10000),
@@ -133,6 +133,28 @@ do $$ declare t text; begin
     execute format('alter table app.%I enable row level security', t);
   end loop;
 end $$;
+
+-- Chủ đề của từng môn, từng khối
+create table if not exists app.topics (
+  id         bigint generated always as identity primary key,
+  subject_id bigint not null references app.subjects(id) on delete cascade,
+  grade      int  not null check (grade between 1 and 12),
+  name       text not null check (length(name) between 1 and 150),
+  owner_id   uuid references app.users(id) on delete set null,
+  created_at timestamptz not null default now()
+);
+create unique index if not exists topics_name_idx on app.topics(subject_id, grade, lower(name));
+alter table app.topics enable row level security;
+alter table app.questions add column if not exists topic_id bigint references app.topics(id);
+create index if not exists questions_topic_idx on app.questions(topic_id);
+
+-- Nâng cấp từ bản cũ: chủ đề gõ tay ở từng câu được chuyển thành danh mục chủ đề
+insert into app.topics(subject_id, grade, name)
+  select subject_id, grade, min(left(trim(topic), 150)) from app.questions
+   where topic_id is null and trim(topic) <> '' group by subject_id, grade, lower(left(trim(topic), 150))
+on conflict do nothing;
+update app.questions q set topic_id = t.id, topic = '' from app.topics t
+ where q.topic_id is null and trim(q.topic) <> '' and t.subject_id = q.subject_id and t.grade = q.grade and lower(t.name) = lower(left(trim(q.topic), 150));
 
 insert into app.subjects(name) values
   ('Toán'),('Ngữ văn'),('Tiếng Anh'),('Vật lí'),('Hóa học'),('Sinh học'),
@@ -316,12 +338,31 @@ begin
   return e;
 end $$;
 
+create or replace function app.topic_name(p_id bigint) returns text language sql stable set search_path = app, pg_temp as
+$$ select coalesce((select name from topics where id = p_id), '') $$;
+
+create or replace function app.clean_name(t text) returns text language sql immutable as
+$$ select trim(regexp_replace(normalize(coalesce(t,''), NFC), '\s+', ' ', 'g')) $$;
+
+-- Tìm chủ đề theo tên trong môn và khối, chưa có thì tạo
+create or replace function app.topic_for(u app.users, p_subject bigint, p_grade int, p_name text) returns bigint
+language plpgsql set search_path = app, pg_temp as $$
+declare n text := clean_name(p_name); r bigint;
+begin
+  if n = '' then return null; end if;
+  if length(n) > 150 then raise exception 'Tên chủ đề dài quá 150 ký tự.'; end if;
+  insert into topics(subject_id, grade, name, owner_id) values (p_subject, p_grade, n, u.id) on conflict do nothing;
+  select id into r from topics where subject_id = p_subject and grade = p_grade and lower(name) = lower(n);
+  return r;
+end $$;
+
 -- Kiểm tra và lưu một câu hỏi
 create or replace function app.put_question(u app.users, d jsonb) returns bigint
 language plpgsql set search_path = app, pg_temp as $$
 declare
   v_id bigint := (d->>'id')::bigint; old app.questions; t text := d->>'type';
   o jsonb := coalesce(d->'options', '[]'); ans jsonb := d->'answer'; n int;
+  g int := coalesce((d->>'grade')::int, 12); sid bigint := (d->>'subject_id')::bigint; tid bigint := (d->>'topic_id')::bigint;
 begin
   if coalesce(trim(d->>'content'), '') = '' then raise exception 'Chưa nhập nội dung câu hỏi.'; end if;
   if t is null or t not in ('mcq','tf','short') then raise exception 'Dạng câu hỏi không hợp lệ.'; end if;
@@ -351,9 +392,15 @@ begin
     end if;
   end if;
 
+  if sid is null then raise exception 'Chưa chọn môn học.'; end if;
+  if tid is null then tid := topic_for(u, sid, g, d->>'topic');
+  elsif not exists (select 1 from topics where id = tid and subject_id = sid and grade = g) then
+    raise exception 'Chủ đề không thuộc môn và khối đã chọn.';
+  end if;
+
   if v_id is null then
-    insert into questions(owner_id, subject_id, grade, topic, level, type, content, image, options, answer, explanation, shared)
-    values (u.id, (d->>'subject_id')::bigint, coalesce((d->>'grade')::int, 12), trim(coalesce(d->>'topic','')),
+    insert into questions(owner_id, subject_id, grade, topic_id, level, type, content, image, options, answer, explanation, shared)
+    values (u.id, sid, g, tid,
             coalesce((d->>'level')::int, 1), t, trim(d->>'content'), nullif(d->>'image',''), o, ans,
             trim(coalesce(d->>'explanation','')), coalesce((d->>'shared')::boolean, false))
     returning id into v_id;
@@ -364,8 +411,7 @@ begin
        and exists (select 1 from exam_questions eq join attempts a on a.exam_id = eq.exam_id where eq.question_id = v_id) then
       raise exception 'Câu hỏi đã có học sinh làm: không đổi được dạng câu hoặc số phương án (vẫn sửa được nội dung và đáp án).';
     end if;
-    update questions set subject_id = (d->>'subject_id')::bigint, grade = coalesce((d->>'grade')::int, 12),
-      topic = trim(coalesce(d->>'topic','')), level = coalesce((d->>'level')::int, 1), type = t,
+    update questions set subject_id = sid, grade = g, topic_id = tid, level = coalesce((d->>'level')::int, 1), type = t,
       content = trim(d->>'content'), image = nullif(d->>'image',''), options = o, answer = ans,
       explanation = trim(coalesce(d->>'explanation','')), shared = coalesce((d->>'shared')::boolean, false)
     where id = v_id;
@@ -532,7 +578,66 @@ begin
   return jsonb_build_object(
     'classes', (select coalesce(jsonb_agg(jsonb_build_object('id', c.id, 'name', c.name, 'grade', c.grade,
         'students', (select count(*) from users where class_id = c.id)) order by c.grade desc, c.name), '[]') from classes c),
-    'subjects', (select coalesce(jsonb_agg(jsonb_build_object('id', id, 'name', name) order by id), '[]') from subjects));
+    'subjects', (select coalesce(jsonb_agg(jsonb_build_object('id', id, 'name', name) order by id), '[]') from subjects),
+    'topics', (select coalesce(jsonb_agg(jsonb_build_object('id', t.id, 'subject_id', t.subject_id, 'grade', t.grade, 'name', t.name,
+        'questions', (select count(*) from questions where topic_id = t.id and not archived),
+        'mine', u.role = 'admin' or t.owner_id = u.id) order by t.id), '[]') from topics t));
+end $$;
+
+-- ------------------------------------------------------------ CHỦ ĐỀ
+create or replace function public.add_topics(p_token text, p_subject bigint, p_grade int, p_names jsonb) returns jsonb
+language plpgsql security definer set search_path = app, extensions, pg_temp as $$
+declare u app.users := app.auth(p_token, 'admin','teacher'); x text; ids jsonb := '[]'; r bigint; c0 bigint; c1 bigint;
+begin
+  if not exists (select 1 from subjects where id = p_subject) then raise exception 'Chưa chọn môn học.'; end if;
+  if jsonb_array_length(p_names) > 100 then raise exception 'Mỗi lần thêm tối đa 100 chủ đề.'; end if;
+  select count(*) into c0 from topics;
+  for x in select * from jsonb_array_elements_text(p_names) loop
+    r := topic_for(u, p_subject, p_grade, x);
+    if r is not null then ids := ids || to_jsonb(r); end if;
+  end loop;
+  if ids = '[]' then raise exception 'Chưa nhập tên chủ đề.'; end if;
+  select count(*) into c1 from topics;
+  return jsonb_build_object('ids', ids, 'added', c1 - c0);
+end $$;
+
+-- Giáo viên sửa được chủ đề mình tạo; quản trị sửa được tất cả
+create or replace function app.own_topic(u app.users, p_id bigint) returns app.topics
+language plpgsql stable set search_path = app, pg_temp as $$
+declare t app.topics;
+begin
+  select * into t from topics where id = p_id;
+  if t.id is null then raise exception 'Không tìm thấy chủ đề.'; end if;
+  if u.role <> 'admin' and t.owner_id is distinct from u.id then raise exception 'Chủ đề này do người khác tạo. Hãy nhờ quản trị viên sửa.'; end if;
+  return t;
+end $$;
+
+create or replace function public.rename_topic(p_token text, p_id bigint, p_name text) returns jsonb
+language plpgsql security definer set search_path = app, extensions, pg_temp as $$
+declare u app.users := app.auth(p_token, 'admin','teacher'); t app.topics := app.own_topic(u, p_id); n text := app.clean_name(p_name);
+begin
+  if length(n) not between 1 and 150 then raise exception 'Tên chủ đề cần từ 1 đến 150 ký tự.'; end if;
+  if exists (select 1 from topics where subject_id = t.subject_id and grade = t.grade and lower(name) = lower(n) and id <> t.id) then
+    raise exception 'Môn và khối này đã có chủ đề cùng tên.'; end if;
+  update topics set name = n where id = t.id;
+  return '{}';
+end $$;
+
+-- Xóa chủ đề; nếu còn câu hỏi thì phải chuyển sang chủ đề khác cùng môn, cùng khối (cũng là cách gộp hai chủ đề)
+create or replace function public.delete_topic(p_token text, p_id bigint, p_move_to bigint default null) returns jsonb
+language plpgsql security definer set search_path = app, extensions, pg_temp as $$
+declare u app.users := app.auth(p_token, 'admin','teacher'); t app.topics := app.own_topic(u, p_id);
+begin
+  if exists (select 1 from questions where topic_id = t.id) then
+    if p_move_to is null then raise exception 'Chủ đề còn câu hỏi. Hãy chọn chủ đề để chuyển các câu này sang.'; end if;
+    if u.role <> 'admin' and exists (select 1 from questions where topic_id = t.id and owner_id <> u.id) then
+      raise exception 'Chủ đề có câu hỏi của giáo viên khác. Hãy nhờ quản trị viên xóa.'; end if;
+    if p_move_to = t.id or not exists (select 1 from topics where id = p_move_to and subject_id = t.subject_id and grade = t.grade) then
+      raise exception 'Chủ đề nhận câu hỏi phải cùng môn và cùng khối.'; end if;
+    update questions set topic_id = p_move_to where topic_id = t.id;
+  end if;
+  delete from topics where id = t.id;
+  return '{}';
 end $$;
 
 create or replace function public.save_class(p_token text, p_id bigint, p_name text, p_grade int) returns jsonb
@@ -609,14 +714,15 @@ begin
       where not q.archived and (q.owner_id = u.id or q.shared or u.role = 'admin')
         and (p_filter->>'subject_id' is null or q.subject_id = (p_filter->>'subject_id')::bigint)
         and (p_filter->>'grade' is null or q.grade = (p_filter->>'grade')::int)
+        and (p_filter->>'topic_id' is null or q.topic_id = (p_filter->>'topic_id')::bigint)
         and (p_filter->>'type' is null or q.type = p_filter->>'type')
         and (p_filter->>'level' is null or q.level = (p_filter->>'level')::int)
         and (not coalesce((p_filter->>'mine')::boolean, false) or q.owner_id = u.id)
-        and (lower(q.content) like s or lower(q.topic) like s)),
+        and (lower(q.content) like s or lower(topic_name(q.topic_id)) like s)),
     pg as (select f.* from f order by id desc limit 30 offset greatest(p_page,0) * 30)
     select jsonb_build_object('total', (select count(*) from f), 'rows', coalesce((
       select jsonb_agg(jsonb_build_object('id', p.id, 'subject_id', p.subject_id, 'subject', sb.name, 'grade', p.grade,
-        'topic', p.topic, 'level', p.level, 'type', p.type, 'content', p.content, 'image', p.image, 'options', p.options,
+        'topic_id', p.topic_id, 'topic', topic_name(p.topic_id), 'level', p.level, 'type', p.type, 'content', p.content, 'image', p.image, 'options', p.options,
         'answer', p.answer, 'explanation', p.explanation, 'shared', p.shared, 'owner', o.full_name,
         'mine', p.owner_id = u.id or u.role = 'admin',
         'used', (select count(*) from exam_questions where question_id = p.id)) order by p.id desc)
@@ -679,7 +785,7 @@ begin
     'class_ids', (select coalesce(jsonb_agg(class_id), '[]') from exam_classes where exam_id = e.id),
     'class_names', (select coalesce(jsonb_agg(c.name order by c.name), '[]') from exam_classes ec join classes c on c.id = ec.class_id where ec.exam_id = e.id),
     'questions', (select coalesce(jsonb_agg(jsonb_build_object('id', q.id, 'type', q.type, 'content', q.content, 'image', q.image,
-        'options', q.options, 'answer', q.answer, 'explanation', q.explanation, 'topic', q.topic, 'level', q.level) order by eq.position), '[]')
+        'options', q.options, 'answer', q.answer, 'explanation', q.explanation, 'topic', topic_name(q.topic_id), 'level', q.level) order by eq.position), '[]')
       from exam_questions eq join questions q on q.id = eq.question_id where eq.exam_id = e.id));
 end $$;
 
@@ -777,7 +883,7 @@ create or replace function public.exam_stats(p_token text, p_id bigint) returns 
 language plpgsql stable security definer set search_path = app, extensions, pg_temp as $$
 declare u app.users := app.auth(p_token, 'admin','teacher'); e app.exams := app.own_exam(u, p_id);
 begin
-  return (select coalesce(jsonb_agg(jsonb_build_object('id', q.id, 'type', q.type, 'content', q.content, 'topic', q.topic, 'level', q.level,
+  return (select coalesce(jsonb_agg(jsonb_build_object('id', q.id, 'type', q.type, 'content', q.content, 'topic', topic_name(q.topic_id), 'level', q.level,
       'position', eq.position, 'n', st.n, 'avg', st.avg, 'full', st.full_n, 'blank', st.blank) order by eq.position), '[]')
     from exam_questions eq join questions q on q.id = eq.question_id
     cross join lateral (select count(*) n, round(avg((a.detail->>(q.id::text))::numeric), 3) avg,
@@ -946,7 +1052,7 @@ revoke all on all tables in schema app from public;
 revoke all on all functions in schema app from public;
 do $$
 declare f record;
-  api text[] := array['login','me','logout','change_password','list_users','save_user','import_users','reset_password','delete_user','catalog',
+  api text[] := array['login','me','logout','change_password','list_users','save_user','import_users','reset_password','delete_user','catalog','add_topics','rename_topic','delete_topic',
     'save_class','delete_class','save_subject','delete_subject','dashboard','list_questions','save_questions','delete_question','list_exams',
     'get_exam','save_exam','set_exam_status','delete_exam','duplicate_exam','exam_results','exam_stats','regrade_exam','delete_attempt',
     'student_home','exam_info','start_attempt','get_attempt','save_answers','submit_attempt','get_review'];

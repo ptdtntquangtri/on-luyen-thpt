@@ -2,7 +2,7 @@ export type Role = 'admin' | 'teacher' | 'student'
 export type QType = 'mcq' | 'tf' | 'short'
 export interface User { id: string; username: string; full_name: string; role: Role; must_change: boolean; class: string | null }
 export interface Question {
-  id?: number; subject_id: number; subject?: string; grade: number; topic: string; level: number; type: QType
+  id?: number; subject_id: number; subject?: string; grade: number; topic_id: number | null; topic?: string; level: number; type: QType
   content: string; image: string | null; options: string[]; answer: any; explanation: string
   shared: boolean; mine?: boolean; owner?: string; used?: number
 }
@@ -12,7 +12,8 @@ export interface PaperQ {
   id: number; type: QType; content: string; image: string | null; options: string[]
   given?: Answer | null; answer?: any; ratio?: number | null; explanation?: string
 }
-export interface Catalog { classes: { id: number; name: string; grade: number; students: number }[]; subjects: { id: number; name: string }[] }
+export interface Topic { id: number; subject_id: number; grade: number; name: string; questions: number; mine: boolean }
+export interface Catalog { topics: Topic[]; classes: { id: number; name: string; grade: number; students: number }[]; subjects: { id: number; name: string }[] }
 export type Pts = Record<QType, number>
 
 const URL_ = (import.meta.env.VITE_SUPABASE_URL || '').replace(/\/+$/, '')
