@@ -26,6 +26,8 @@ export function useQuestionList(init: Record<string, any> = {}, size = 30) {
   useEffect(() => { const t = setTimeout(() => setF((x) => (x.search === search ? x : { ...x, search })), 300); return () => clearTimeout(t) }, [search])
   useEffect(() => setPage(0), [f])
   const list = useLoad<{ total: number; rows: Question[] }>(() => rpc('list_questions', { p_filter: f, p_page: page }), [f, page])
+  // Trang cuối vừa bị xóa hết câu: lùi về trang còn câu
+  useEffect(() => { if (list.data && !list.data.rows.length && page > 0) setPage(Math.max(0, Math.min(page, Math.ceil(list.data.total / size)) - 1)) }, [list.data])
   return { ...list, f, setF, page, setPage, search, setSearch, size }
 }
 export function Filters({ l, cat }: { l: ReturnType<typeof useQuestionList>; cat: Catalog }) {
@@ -60,6 +62,16 @@ export default function Questions() {
     if (!await ask('Xóa câu hỏi?', q.used ? 'Câu này đang nằm trong đề thi. Nó sẽ được ẩn khỏi ngân hàng, các đề đã có không bị ảnh hưởng.' : 'Câu hỏi sẽ bị xóa vĩnh viễn.', 'Xóa', true)) return
     try { await rpc('delete_question', { p_id: q.id }); toast('Đã xóa câu hỏi'); setPicked((p) => p.filter((x) => x.id !== q.id)); l.reload() } catch (e) { toastError(e) }
   }
+  const delMany = async () => {
+    const used = picked.filter((q) => q.used).length, n = picked.length
+    if (!await ask(`Xóa ${n} câu hỏi?`, [n > used && `${n - used} câu sẽ bị xóa vĩnh viễn, không khôi phục được.`, used && `${used} câu đang nằm trong đề thi sẽ được ẩn khỏi ngân hàng, các đề đã có không bị ảnh hưởng.`].filter(Boolean).join(' '), `Xóa ${n} câu`, true)) return
+    let ok = 0, err: any
+    // Mỗi lượt 5 câu để không dồn máy chủ; gặp lỗi thì dừng và báo đúng số câu đã xóa
+    for (let i = 0; i < n && !err; i += 5) for (const r of await Promise.allSettled(picked.slice(i, i + 5).map((q) => rpc('delete_question', { p_id: q.id })))) r.status === 'fulfilled' ? ok++ : err = r.reason
+    setPicked([]); refresh()
+    if (err) throw new Error(`Đã xóa ${ok}/${n} câu, còn ${n - ok} câu chưa xóa được. ${err.message}`)
+    toast(`Đã xóa ${n} câu hỏi`)
+  }
   return (
     <>
       <PageHead title="Ngân hàng câu hỏi" sub={l.data ? `${l.data.total} câu phù hợp` : ' '}>
@@ -68,7 +80,7 @@ export default function Questions() {
       </PageHead>
       <Filters l={l} cat={cat.data} />
       {mine.length > 0 && <div className="bulk"><label className="check"><input type="checkbox" checked={all} onChange={() => setPicked(all ? picked.filter((x) => !mine.some((q) => q.id === x.id)) : [...picked, ...mine.filter((q) => !on(q))])} />Chọn cả trang này</label>
-        {picked.length ? <Assign key={[...new Set(picked.map((q) => `${q.subject_id}|${q.grade}|${q.topic_id}`))].join()} cat={cat.data} list={picked} clear={() => setPicked([])} done={() => { setPicked([]); refresh() }} /> : <small>Chọn nhiều câu để xếp vào bài học hoặc đổi mức độ cùng lúc.</small>}</div>}
+        {picked.length ? <Assign key={[...new Set(picked.map((q) => `${q.subject_id}|${q.grade}|${q.topic_id}`))].join()} cat={cat.data} list={picked} clear={() => setPicked([])} done={() => { setPicked([]); refresh() }} del={delMany} /> : <small>Chọn nhiều câu để xếp vào bài học, đổi mức độ hoặc xóa cùng lúc.</small>}</div>}
       {l.error ? <Failed error={l.error} retry={l.reload} /> : !l.data ? <Loading /> : !l.data.rows.length ? (
         <Empty title="Chưa có câu hỏi phù hợp">Soạn từng câu, hoặc nhập cả đề từ tệp Word, Excel.</Empty>
       ) : (
@@ -94,8 +106,8 @@ export default function Questions() {
   )
 }
 
-/** Xếp các câu đang chọn vào một bài, hoặc đổi mức độ */
-function Assign({ cat, list, clear, done }: { cat: Catalog; list: Question[]; clear: () => void; done: () => void }) {
+/** Xếp các câu đang chọn vào một bài, đổi mức độ hoặc xóa */
+function Assign({ cat, list, clear, done, del }: { cat: Catalog; list: Question[]; clear: () => void; done: () => void; del: () => Promise<void> }) {
   const same = <K extends 'subject_id' | 'grade' | 'topic_id'>(k: K) => (list.every((q) => q[k] === list[0][k]) ? list[0][k] : null)
   const subject = same('subject_id'), grade = same('grade'), ok = subject != null && grade != null
   const [topic, setTopic] = useState<number | null>(same('topic_id') as number | null), [lesson, setLesson] = useState('keep'), [level, setLevel] = useState(''), [busy, run] = useBusy()
@@ -111,7 +123,7 @@ function Assign({ cat, list, clear, done }: { cat: Catalog; list: Question[]; cl
         <select aria-label="Chuyển tới bài học" value={lesson} disabled={!topic} onChange={(e) => setLesson(e.target.value)}>{(!topic || topic === same('topic_id')) && <option value="keep">Giữ nguyên bài</option>}<option value="">Chưa xếp bài</option>{lessons.map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}</select></>
         : <small>Các câu khác môn hoặc khác khối, chỉ đổi được mức độ.</small>}
       <select aria-label="Đổi mức độ" value={level} onChange={(e) => setLevel(e.target.value)}><option value="">Giữ mức độ</option>{[1, 2, 3].map((n) => <option key={n} value={n}>{LEVELS[n]}</option>)}</select>
-      <button className="btn primary" disabled={busy || (!moves && !level)} onClick={go}>Áp dụng</button><button className="btn link" onClick={clear}>Bỏ chọn</button></div>
+      <button className="btn primary" disabled={busy || (!moves && !level)} onClick={go}>Áp dụng</button><button className="btn danger" disabled={busy} onClick={() => run(del)}><Trash2 size={17} />Xóa {list.length} câu</button><button className="btn link" disabled={busy} onClick={clear}>Bỏ chọn</button></div>
   )
 }
 

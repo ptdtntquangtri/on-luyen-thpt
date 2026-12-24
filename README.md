@@ -62,7 +62,7 @@ Nếu `supabase/schema.sql` thay đổi, hãy chạy lại toàn bộ file này 
 ## 3. Tổ chức một bài kiểm tra
 
 1. Quản trị: **Tài khoản > Nhập từ Excel**. Tải danh sách mật khẩu về ngay, vì sau đó không xem lại được.
-2. Giáo viên: mục **Chủ đề**, chọn môn và khối, dán danh sách chủ đề (mỗi dòng một chủ đề) hoặc bấm **Nhập từ Excel** để đưa lên chủ đề của nhiều môn, nhiều khối cùng lúc. Sau đó vào **Ngân hàng câu hỏi > Nhập từ Word, Excel**, chọn tệp, kiểm tra phần nhận dạng rồi nhập. Trong cửa sổ nhập có tệp mẫu để tải. Mỗi câu thuộc một bài trong chủ đề; câu cũ chưa xếp bài thì lọc “Chưa xếp bài”, chọn nhiều câu rồi xếp một lần.
+2. Giáo viên: mục **Chủ đề**, chọn môn và khối, dán danh sách chủ đề (mỗi dòng một chủ đề) hoặc bấm **Nhập từ Excel** để đưa lên chủ đề của nhiều môn, nhiều khối cùng lúc. Sau đó vào **Ngân hàng câu hỏi > Nhập từ Word, Excel**, chọn tệp, kiểm tra phần nhận dạng rồi nhập. Trong cửa sổ nhập có tệp mẫu để tải. Mỗi câu thuộc một bài trong chủ đề; câu cũ chưa xếp bài thì lọc “Chưa xếp bài”, chọn nhiều câu rồi xếp một lần. Cũng ở đó có thể xóa nhiều câu cùng lúc.
 3. **Đề thi > Tạo đề thi**: chọn câu, lớp, thời gian, rồi **Mở đề**. Hoặc vào **Ma trận đề**, chọn cả chủ đề lớn hoặc từng bài, đặt số câu theo dạng câu và mức độ rồi bấm **Bốc đề**; một ma trận bốc được nhiều đề.
 4. Tab **Phát đề > Trình chiếu** để học sinh quét QR.
 5. Tab **Theo dõi và điểm** cập nhật mỗi 10 giây. Hết giờ hệ thống tự thu; bấm **Đóng và thu bài** để thu sớm.
