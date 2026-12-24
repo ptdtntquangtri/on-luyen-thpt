@@ -1,5 +1,5 @@
 // Tách câu hỏi từ văn bản (dán hoặc đọc từ Word) và từ bảng Excel
-import type { QType, Question } from './api'
+import type { Catalog, QType, Question } from './api'
 import { ABC, TYPES } from './util'
 import { UNREAD_IMG, UNREAD_MATH } from './docx'
 
@@ -129,4 +129,35 @@ export function parseSheet(rows: unknown[][]): Parsed[] {
     const answer = /^[A-F]$/i.test(key) ? ABC.indexOf(key.toUpperCase()) : -1
     return check({ ...q, answer, error: options.length < 2 ? 'Cần ít nhất 2 phương án' : answer < 0 || answer >= options.length ? 'Cột Đáp án phải là chữ cái của phương án đúng' : undefined })
   }).filter((q): q is Parsed => !!q)
+}
+
+export interface TopicRow { no: number; name: string; subject_id: number; grade: number; error?: string; exists?: boolean }
+export const TOPIC_HEAD = ['Môn', 'Khối', 'Chủ đề']
+/** Đọc danh sách chủ đề. Ô Môn, Khối để trống (hoặc gộp ô) thì theo dòng trên; chưa có dòng trên thì theo môn, khối đang chọn. */
+export function parseTopics(rows: unknown[][], cat: Pick<Catalog, 'subjects' | 'topics'>, now: { subject_id: number; grade: number }): TopicRow[] {
+  const str = (c: unknown) => (c == null ? '' : String(c)).normalize('NFC').replace(/\s+/g, ' ').trim(), norm = (c: unknown) => sameName(str(c))
+  const isName = (c: unknown) => /^(chủ đề|chuyên đề|tên (chủ đề|chuyên đề).*)$/.test(norm(c)), subj = (s: string) => sameName(s).replace(/^môn /, '').replace(/lý/g, 'lí').replace(/hoá/g, 'hóa')
+  // “Vật lý” = “Vật lí”; “Hóa” = “Hóa học”, miễn là chỉ khớp đúng một môn
+  const subjectId = (s: string) => { const k = subj(s), near = cat.subjects.filter((x) => subj(x.name).startsWith(k + ' ') || k.startsWith(subj(x.name) + ' ')); return (cat.subjects.find((x) => subj(x.name) === k) ?? (near.length === 1 ? near[0] : undefined))?.id }
+  const h = rows.findIndex((r) => r.some(isName)), col = (re: RegExp) => (h < 0 ? -1 : rows[h].findIndex((c) => re.test(norm(c))))
+  if (h < 0 && rows.some((r) => r.filter((c) => str(c)).length > 1)) throw new Error('Không thấy dòng tiêu đề có cột “Chủ đề”. Hãy dùng tệp mẫu.')
+  const cName = h < 0 ? -1 : rows[h].findIndex(isName), cSubj = col(/^(tên )?môn/), cGrade = col(/^(khối|lớp)/)
+  const seen = new Set(cat.topics.map((t) => `${t.subject_id}|${t.grade}|${sameName(t.name)}`)), out: TopicRow[] = []
+  let sText = '', gText = ''
+  rows.slice(h + 1).forEach((r, i) => {
+    sText = (cSubj < 0 ? '' : str(r[cSubj])) || sText; gText = (cGrade < 0 ? '' : str(r[cGrade])) || gText
+    const raw = h < 0 ? r.find((c) => str(c)) : r[cName], name = raw instanceof Date ? raw.toLocaleDateString('vi-VN', { timeZone: 'UTC' }) : str(raw)
+    if (!name) return
+    const s = sText ? subjectId(sText) : now.subject_id
+    const g = gText ? Number(/^(?:khối|lớp)?\s*(10|11|12)$/i.exec(gText)?.[1]) : now.grade
+    const row: TopicRow = { no: h + i + 2, name, subject_id: s ?? 0, grade: g || 0 }, k = `${s}|${g}|${sameName(name)}`
+    if (raw instanceof Date) row.error = 'Excel đã tự đổi ô này thành ngày tháng. Hãy định dạng ô là Text rồi gõ lại'
+    else if (!s) row.error = `Không có môn “${sText}” trong hệ thống`
+    else if (!g) row.error = `Khối “${gText}” chưa đúng, chỉ ghi 10, 11 hoặc 12`
+    else if (name.length > 150) row.error = 'Tên chủ đề dài quá 150 ký tự'
+    else if (seen.has(k)) row.exists = true
+    else seen.add(k)
+    out.push(row)
+  })
+  return out
 }

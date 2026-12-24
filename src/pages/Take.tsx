@@ -4,10 +4,10 @@ import { CloudOff, CloudUpload, Cloud, ListChecks } from 'lucide-react'
 import { ApiError, rpc, type Answer, type Answers, type PaperQ } from '../lib/api'
 import { clock } from '../lib/util'
 import { AnswerSheet, isDone, Paper } from '../components/question'
-import { ask, Failed, Loading, Modal, toastError } from '../components/ui'
+import { ask, Failed, Loading, Modal, toast, toastError } from '../components/ui'
 import { exitFull, Guard } from '../components/guard'
 
-interface Attempt { id: string; title: string; subject: string; deadline: string; server_now: string; submitted: boolean; answers: Answers; blur_count: number; guard?: boolean; max_leaves?: number; questions: PaperQ[] }
+interface Attempt { id: string; title: string; subject: string; started_at: string; deadline: string; server_now: string; submitted: boolean; answers: Answers; blur_count: number; guard?: boolean; max_leaves?: number; questions: PaperQ[] }
 /** Đề vừa nhận khi bấm "Bắt đầu", chuyển thẳng sang trang làm bài để khỏi tải lần hai */
 export const handoff: { attempt: Attempt | null } = { attempt: null }
 type Sync ='saved' | 'saving' | 'dirty' | 'offline'
@@ -149,7 +149,7 @@ function Room({ a }: { a: Attempt }) {
       {guard && !ending && <Guard max={max} count={leaves} ended={() => ended.current} onLeave={leave} onCover={setCover} />}
       <header className="exam-bar">
         <div className="exam-name"><strong>{a.title}</strong><span className={'sync ' + sync} role="status"><Icon size={15} />{text}</span>{guard && leaves > 0 && <span className="leaves">Rời màn hình {leaves}{max > 0 && `/${max}`} lần</span>}</div>
-        <Timer deadline={deadline} offset={offset} onEnd={submit} stop={!!ending} />
+        <Timer start={+new Date(a.started_at)} deadline={deadline} offset={offset} onEnd={submit} stop={!!ending} />
         <button className="btn chalk" onClick={confirm} disabled={!!ending}>Nộp bài</button>
         <div className="bar-progress" style={{ transform: `scaleX(${done / total})` }} />
       </header>
@@ -167,17 +167,26 @@ function Room({ a }: { a: Attempt }) {
   )
 }
 
-function Timer({ deadline, offset, onEnd, stop }: { deadline: number; offset: number; onEnd: () => void; stop: boolean }) {
+function Timer({ start, deadline, offset, onEnd, stop }: { start: number; deadline: number; offset: number; onEnd: () => void; stop: boolean }) {
   const left = () => (deadline - (Date.now() + offset)) / 1000
   const [s, setS] = useState(left)
   useEffect(() => {
     if (stop) return
-    let end = 0
+    let end = 0, last = left()
     const t = setInterval(() => {
       const x = left(); setS(x)
+      for (const m of [5, 1]) if (last > m * 60 && x <= m * 60 && x > 0) toast(`Còn ${m} phút. Em kiểm tra lại phiếu trả lời.`)
+      last = x
       if (x <= 0) { clearInterval(t); end = window.setTimeout(onEnd, Math.random() * 4000) } // tản đều lượt nộp khi cả phòng hết giờ
     }, 500)
     return () => { clearInterval(t); clearTimeout(end) }
   }, [stop, onEnd])
-  return <div className={'timer' + (s < 60 ? ' last' : s < 300 ? ' soon' : '')} role="timer" aria-label="Thời gian còn lại">{clock(s)}</div>
+  const part = Math.min(1, Math.max(0, (s * 1000) / Math.max(1, deadline - start))) // phần thời gian còn lại, vẽ thành vành đồng hồ
+  return (
+    <div className={'timer' + (s <= 60 ? ' last' : s <= 300 ? ' soon' : '')} role="timer" aria-label={`Thời gian còn lại ${clock(s)}`}>
+      <svg viewBox="0 0 36 36" aria-hidden="true"><circle cx="18" cy="18" r="15" /><circle className="rest" cx="18" cy="18" r="15" pathLength={100} strokeDasharray={`${part * 100} 100`} transform="rotate(-90 18 18)" /><path d="M18 10v8l5 3" /></svg>
+      <div><small>Còn lại</small><b>{clock(s)}</b></div>
+      <small className="until">Hết giờ lúc<br />{new Date(deadline).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })}</small>
+    </div>
+  )
 }
