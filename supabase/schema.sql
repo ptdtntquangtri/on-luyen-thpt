@@ -845,7 +845,7 @@ begin
         and (p_filter->>'subject_id' is null or q.subject_id = (p_filter->>'subject_id')::bigint)
         and (p_filter->>'grade' is null or q.grade = (p_filter->>'grade')::int)
         and (p_filter->>'topic_id' is null or q.topic_id = (p_filter->>'topic_id')::bigint)
-        and (p_filter->>'lesson_id' is null or q.lesson_id = (p_filter->>'lesson_id')::bigint)
+        and (p_filter->>'lesson_id' is null or case when p_filter->>'lesson_id' = 'none' then q.lesson_id is null else q.lesson_id = (p_filter->>'lesson_id')::bigint end)
         and (p_filter->>'type' is null or q.type = p_filter->>'type')
         and (p_filter->>'level' is null or q.level = (p_filter->>'level')::int)
         and (not coalesce((p_filter->>'mine')::boolean, false) or q.owner_id = u.id)
@@ -874,6 +874,27 @@ begin
     end;
   end loop;
   return jsonb_build_object('ids', ids);
+end $$;
+
+-- Xếp nhiều câu vào chủ đề, bài học hoặc đổi mức độ cùng lúc. p_topic trống: giữ nguyên chủ đề và bài; p_level trống: giữ mức độ
+create or replace function public.assign_questions(p_token text, p_ids jsonb, p_topic bigint default null, p_lesson bigint default null, p_level int default null) returns jsonb
+language plpgsql security definer set search_path = app, extensions, pg_temp as $$
+declare u app.users := app.auth(p_token, 'admin','teacher'); t app.topics; ids bigint[] := array(select distinct x::bigint from jsonb_array_elements_text(p_ids) x);
+begin
+  if cardinality(ids) not between 1 and 500 then raise exception 'Mỗi lần xếp từ 1 đến 500 câu.'; end if;
+  if p_topic is null and p_level is null then raise exception 'Chưa chọn chủ đề hoặc mức độ mới.'; end if;
+  if p_level not between 1 and 3 then raise exception 'Mức độ không hợp lệ.'; end if;
+  if (select count(*) from questions where id = any(ids) and (owner_id = u.id or u.role = 'admin')) <> cardinality(ids) then
+    raise exception 'Bạn chỉ sửa được câu hỏi của mình.'; end if;
+  if p_topic is not null then
+    select * into t from topics where id = p_topic;
+    if t.id is null or exists (select 1 from questions where id = any(ids) and (subject_id <> t.subject_id or grade <> t.grade)) then
+      raise exception 'Chủ đề không thuộc môn và khối của các câu đã chọn.'; end if;
+    if p_lesson is not null and not exists (select 1 from lessons where id = p_lesson and topic_id = p_topic) then
+      raise exception 'Bài học không thuộc chủ đề đã chọn.'; end if;
+  end if;
+  update questions set topic_id = coalesce(p_topic, topic_id), lesson_id = case when p_topic is null then lesson_id else p_lesson end, level = coalesce(p_level, level) where id = any(ids);
+  return jsonb_build_object('count', cardinality(ids));
 end $$;
 
 create or replace function public.delete_question(p_token text, p_id bigint) returns jsonb
@@ -1125,7 +1146,7 @@ create or replace function public.exam_stats(p_token text, p_id bigint) returns 
 language plpgsql stable security definer set search_path = app, extensions, pg_temp as $$
 declare u app.users := app.auth(p_token, 'admin','teacher'); e app.exams := app.own_exam(u, p_id);
 begin
-  return (select coalesce(jsonb_agg(jsonb_build_object('id', q.id, 'type', q.type, 'content', q.content, 'topic', topic_name(q.topic_id), 'level', q.level,
+  return (select coalesce(jsonb_agg(jsonb_build_object('id', q.id, 'type', q.type, 'content', q.content, 'topic', topic_name(q.topic_id), 'lesson', lesson_name(q.lesson_id), 'level', q.level,
       'position', eq.position, 'n', st.n, 'avg', st.avg, 'full', st.full_n, 'blank', st.blank) order by eq.position), '[]')
     from exam_questions eq join questions q on q.id = eq.question_id
     cross join lateral (select count(*) n, round(avg((a.detail->>(q.id::text))::numeric), 3) avg,
@@ -1315,7 +1336,7 @@ do $$
 declare f record;
   api text[] := array['login','me','logout','change_password','list_users','save_user','import_users','reset_password','delete_user','catalog','add_topics','rename_topic','delete_topic','add_lessons','rename_lesson','delete_lesson',
     'question_pool','list_blueprints','save_blueprint','delete_blueprint','draw_questions',
-    'save_class','delete_class','save_subject','delete_subject','dashboard','list_questions','save_questions','delete_question','list_exams',
+    'save_class','delete_class','save_subject','delete_subject','dashboard','list_questions','save_questions','assign_questions','delete_question','list_exams',
     'get_exam','save_exam','set_exam_status','delete_exam','duplicate_exam','exam_results','exam_stats','regrade_exam','delete_attempt','reopen_attempt',
     'student_home','exam_info','start_attempt','get_attempt','save_answers','submit_attempt','get_review'];
 begin

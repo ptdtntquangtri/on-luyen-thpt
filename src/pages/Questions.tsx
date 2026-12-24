@@ -40,7 +40,7 @@ export function Filters({ l, cat }: { l: ReturnType<typeof useQuestionList>; cat
       {sel('subject_id', 'Mọi môn', cat.subjects.map((s) => [s.id, s.name]))}
       {sel('grade', 'Mọi khối', [10, 11, 12].map((g) => [g, `Khối ${g}`]))}
       {l.f.subject_id && sel('topic_id', 'Mọi chủ đề', cat.topics.filter((t) => t.subject_id === +l.f.subject_id && (!l.f.grade || t.grade === +l.f.grade)).map((t) => [t.id, l.f.grade ? t.name : `${t.name} (khối ${t.grade})`]))}
-      {l.f.topic_id && cat.lessons.some((x) => x.topic_id === +l.f.topic_id) && sel('lesson_id', 'Mọi bài học', cat.lessons.filter((x) => x.topic_id === +l.f.topic_id).map((x) => [x.id, x.name]))}
+      {l.f.topic_id && cat.lessons.some((x) => x.topic_id === +l.f.topic_id) && sel('lesson_id', 'Mọi bài học', [['none', 'Chưa xếp bài'] as [string, string], ...cat.lessons.filter((x) => x.topic_id === +l.f.topic_id).map((x): [number, string] => [x.id, x.name])])}
       {sel('type', 'Mọi dạng', QTYPES.map((t) => [t, TYPES[t].name]))}
       {sel('level', 'Mọi mức độ', [1, 2, 3].map((n) => [n, LEVELS[n]]))}
       <label className="check"><input type="checkbox" checked={!!l.f.mine} onChange={(e) => l.setF({ ...l.f, mine: e.target.checked })} />Của tôi</label>
@@ -52,12 +52,13 @@ export default function Questions() {
   const cat = useLoad<Catalog>(() => rpc('catalog'), []), [qs] = useSearchParams()
   const l = useQuestionList({ subject_id: qs.get('mon'), grade: qs.get('khoi'), topic_id: qs.get('chude'), lesson_id: qs.get('bai') })
   const refresh = () => { l.reload(); cat.reload() }
-  const [edit, setEdit] = useState<Partial<Question> | null>(null), [imp, setImp] = useState(false), [view, setView] = useState<number | null>(null)
+  const [edit, setEdit] = useState<Partial<Question> | null>(null), [imp, setImp] = useState(false), [view, setView] = useState<number | null>(null), [picked, setPicked] = useState<Question[]>([])
   if (cat.error) return <Failed error={cat.error} retry={cat.reload} />
   if (!cat.data) return <Loading />
+  const on = (q: Question) => picked.some((x) => x.id === q.id), mine = l.data?.rows.filter((q) => q.mine) ?? [], all = mine.length > 0 && mine.every(on)
   const del = async (q: Question) => {
     if (!await ask('Xóa câu hỏi?', q.used ? 'Câu này đang nằm trong đề thi. Nó sẽ được ẩn khỏi ngân hàng, các đề đã có không bị ảnh hưởng.' : 'Câu hỏi sẽ bị xóa vĩnh viễn.', 'Xóa', true)) return
-    try { await rpc('delete_question', { p_id: q.id }); toast('Đã xóa câu hỏi'); l.reload() } catch (e) { toastError(e) }
+    try { await rpc('delete_question', { p_id: q.id }); toast('Đã xóa câu hỏi'); setPicked((p) => p.filter((x) => x.id !== q.id)); l.reload() } catch (e) { toastError(e) }
   }
   return (
     <>
@@ -66,13 +67,16 @@ export default function Questions() {
         <button className="btn primary" onClick={() => setEdit({})}><Plus size={18} />Soạn câu hỏi</button>
       </PageHead>
       <Filters l={l} cat={cat.data} />
+      {mine.length > 0 && <div className="bulk"><label className="check"><input type="checkbox" checked={all} onChange={() => setPicked(all ? picked.filter((x) => !mine.some((q) => q.id === x.id)) : [...picked, ...mine.filter((q) => !on(q))])} />Chọn cả trang này</label>
+        {picked.length ? <Assign key={[...new Set(picked.map((q) => `${q.subject_id}|${q.grade}|${q.topic_id}`))].join()} cat={cat.data} list={picked} clear={() => setPicked([])} done={() => { setPicked([]); refresh() }} /> : <small>Chọn nhiều câu để xếp vào bài học hoặc đổi mức độ cùng lúc.</small>}</div>}
       {l.error ? <Failed error={l.error} retry={l.reload} /> : !l.data ? <Loading /> : !l.data.rows.length ? (
         <Empty title="Chưa có câu hỏi phù hợp">Soạn từng câu, hoặc nhập cả đề từ tệp Word, Excel.</Empty>
       ) : (
         <ul className="qlist">{l.data.rows.map((q) => (
-          <li key={q.id}>
+          <li key={q.id} className={on(q) ? 'picked-row' : ''}>
+            {q.mine && <input type="checkbox" aria-label="Chọn câu này" checked={on(q)} onChange={() => setPicked(on(q) ? picked.filter((x) => x.id !== q.id) : [...picked, q])} />}
             <div className="qlist-main">
-              <div className="meta"><span className={'tag ' + q.type}>{TYPES[q.type].name}</span><span>{q.subject} {q.grade}</span><span>{LEVELS[q.level]}</span><span>{q.topic || 'Chưa xếp chủ đề'}{q.lesson && ` · ${q.lesson}`}</span>
+              <div className="meta"><span className={'tag ' + q.type}>{TYPES[q.type].name}</span><span>{q.subject} {q.grade}</span><span>{LEVELS[q.level]}</span><span>{q.topic || 'Chưa xếp chủ đề'}{q.lesson ? ` · ${q.lesson}` : cat.data!.lessons.some((x) => x.topic_id === q.topic_id) && ' · chưa xếp bài'}</span>
                 {!q.mine && <span>của {q.owner}</span>}{!!q.used && <span>dùng trong {q.used} đề</span>}</div>
               <button className="qlist-text" aria-expanded={view === q.id} onClick={() => setView(view === q.id ? null : q.id!)}><MathText text={q.content} /></button>
               {view === q.id && <QuestionCard q={asKey(q)} no={1} review value={null} />}
@@ -87,6 +91,27 @@ export default function Questions() {
       {edit && <Editor cat={cat.data} init={edit} onClose={() => setEdit(null)} onSaved={refresh} />}
       {imp && <Suspense><ImportQuestions cat={cat.data} onClose={() => setImp(false)} onSaved={refresh} /></Suspense>}
     </>
+  )
+}
+
+/** Xếp các câu đang chọn vào một bài, hoặc đổi mức độ */
+function Assign({ cat, list, clear, done }: { cat: Catalog; list: Question[]; clear: () => void; done: () => void }) {
+  const same = <K extends 'subject_id' | 'grade' | 'topic_id'>(k: K) => (list.every((q) => q[k] === list[0][k]) ? list[0][k] : null)
+  const subject = same('subject_id'), grade = same('grade'), ok = subject != null && grade != null
+  const [topic, setTopic] = useState<number | null>(same('topic_id') as number | null), [lesson, setLesson] = useState('keep'), [level, setLevel] = useState(''), [busy, run] = useBusy()
+  const topics = cat.topics.filter((t) => t.subject_id === subject && t.grade === grade), lessons = cat.lessons.filter((l) => l.topic_id === topic)
+  const moves = !!topic && (lesson !== 'keep' || topic !== same('topic_id'))
+  const go = () => run(async () => {
+    const r = await rpc('assign_questions', { p_ids: list.map((q) => q.id), p_topic: moves ? topic : null, p_lesson: moves ? Number(lesson) || null : null, p_level: +level || null })
+    toast(`Đã cập nhật ${r.count} câu`); done()
+  })
+  return (
+    <div className="assign"><b>{list.length} câu</b>
+      {ok ? <><select aria-label="Chuyển tới chủ đề" value={topic ?? ''} onChange={(e) => { setTopic(+e.target.value || null); setLesson(+e.target.value === same('topic_id') ? 'keep' : '') }}><option value="">Giữ nguyên chủ đề</option>{topics.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}</select>
+        <select aria-label="Chuyển tới bài học" value={lesson} disabled={!topic} onChange={(e) => setLesson(e.target.value)}>{(!topic || topic === same('topic_id')) && <option value="keep">Giữ nguyên bài</option>}<option value="">Chưa xếp bài</option>{lessons.map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}</select></>
+        : <small>Các câu khác môn hoặc khác khối, chỉ đổi được mức độ.</small>}
+      <select aria-label="Đổi mức độ" value={level} onChange={(e) => setLevel(e.target.value)}><option value="">Giữ mức độ</option>{[1, 2, 3].map((n) => <option key={n} value={n}>{LEVELS[n]}</option>)}</select>
+      <button className="btn primary" disabled={busy || (!moves && !level)} onClick={go}>Áp dụng</button><button className="btn link" onClick={clear}>Bỏ chọn</button></div>
   )
 }
 
@@ -152,7 +177,7 @@ export function Editor({ cat, init, onClose, onSaved }: { cat: Catalog; init: Pa
   )
 }
 
-export function MetaFields({ cat, v, set, topicLabel = 'Chủ đề', topicHint, levelLabel = 'Mức độ' }: { cat: Catalog; v: Meta; set: (p: Partial<Question>) => void; topicLabel?: string; topicHint?: string; levelLabel?: string }) {
+export function MetaFields({ cat, v, set, topicLabel = 'Chủ đề', topicHint, lessonLabel = 'Bài học', levelLabel = 'Mức độ' }: { cat: Catalog; v: Meta; set: (p: Partial<Question>) => void; topicLabel?: string; topicHint?: string; lessonLabel?: string; levelLabel?: string }) {
   const [adding, setAdding] = useState<string | null>(null), [lesson, setLesson] = useState<string | null>(null), [busy, run] = useBusy()
   const add = () => run(async () => {
     const { ids: [id] } = await rpc('add_topics', { p_subject: v.subject_id, p_grade: v.grade, p_names: [adding] })
@@ -175,10 +200,10 @@ export function MetaFields({ cat, v, set, topicLabel = 'Chủ đề', topicHint,
         <option value="">Chọn chủ đề</option>{cat.topics.filter((t) => t.subject_id === v.subject_id && t.grade === v.grade).map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}<option value="new">+ Thêm chủ đề mới</option></select></Field>
         : <Field label="Tên chủ đề mới"><span className="add-topic"><input autoFocus maxLength={150} value={adding} onChange={(e) => setAdding(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); if (adding.trim()) add() } }} />
           <button className="btn primary" disabled={busy || !adding.trim()} onClick={add}>Thêm</button><button className="icon" aria-label="Hủy" onClick={() => setAdding(null)}><X size={16} /></button></span></Field>}
-      {topic && (lesson == null ? <Field label="Bài học"><select value={v.lesson_id ?? ''} onChange={(e) => (e.target.value === 'new' ? setLesson('') : set({ lesson_id: +e.target.value || null }))}>
-        <option value="">Chưa xếp bài</option>{cat.lessons.filter((l) => l.topic_id === topic.id).map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}<option value="new">+ Thêm bài học mới</option></select></Field>
+      {lesson == null ? <Field label={lessonLabel} hint={topic ? undefined : 'Chọn chủ đề trước'}><select disabled={!topic} value={v.lesson_id ?? ''} onChange={(e) => (e.target.value === 'new' ? setLesson('') : set({ lesson_id: +e.target.value || null }))}>
+        <option value="">Chưa xếp bài</option>{cat.lessons.filter((l) => l.topic_id === topic?.id).map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}<option value="new">+ Thêm bài học mới</option></select></Field>
         : <Field label="Tên bài học mới"><span className="add-topic"><input autoFocus maxLength={150} value={lesson} onChange={(e) => setLesson(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); if (lesson.trim()) addLesson() } }} />
-          <button className="btn primary" disabled={busy || !lesson.trim()} onClick={addLesson}>Thêm</button><button className="icon" aria-label="Hủy" onClick={() => setLesson(null)}><X size={16} /></button></span></Field>)}
+          <button className="btn primary" disabled={busy || !lesson.trim()} onClick={addLesson}>Thêm</button><button className="icon" aria-label="Hủy" onClick={() => setLesson(null)}><X size={16} /></button></span></Field>}
       <label className="check"><input type="checkbox" checked={v.shared} onChange={(e) => set({ shared: e.target.checked })} />Cho giáo viên khác dùng chung</label>
     </div>
   )

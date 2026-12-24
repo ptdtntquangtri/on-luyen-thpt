@@ -1,10 +1,10 @@
-import { useEffect, useRef, useState } from 'react'
+import { Fragment, useEffect, useRef, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { Copy, Dices, Download, ListPlus, Plus, Trash2, X } from 'lucide-react'
-import { rpc, type Catalog, type QType } from '../lib/api'
-import { allItems, cell, count, LV, newItem, saveMatrix, totals, type Blueprint, type Item, type Pool } from '../lib/matrix'
+import { Copy, Dices, Download, ListChecks, Plus, Trash2, X } from 'lucide-react'
+import { rpc, type Catalog, type QType, type Topic } from '../lib/api'
+import { cell, count, groupItems, itemKey, LV, newItem, saveMatrix, sortItems, sum, totals, type Blueprint, type Item, type Pool } from '../lib/matrix'
 import { fmtScore, fmtTime, LEVELS, QTYPES, TYPES } from '../lib/util'
-import { ask, Empty, Failed, Field, Loading, PageHead, toast, toastError, useBusy, useLoad } from '../components/ui'
+import { ask, Empty, Failed, Field, Loading, Modal, PageHead, toast, toastError, useBusy, useLoad } from '../components/ui'
 import { startMeta } from './Questions'
 
 export default function Blueprints() {
@@ -51,7 +51,7 @@ function Form({ cat, src, copy }: { cat: Catalog; src?: Blueprint; copy: boolean
     const { subject_id, grade } = startMeta(cat)
     return { name: '', subject_id, grade, duration_min: 45, pts_mcq: 0.25, pts_tf: 1, pts_short: 0.5, items: [], shared: false }
   })
-  const [tab, setTab] = useState<'n' | 'goal'>('n'), [pool, setPool] = useState<Pool | null>(null), saved = useRef(JSON.stringify(b))
+  const [tab, setTab] = useState<'n' | 'goal'>('n'), [pool, setPool] = useState<Pool | null>(null), [pick, setPick] = useState(false), saved = useRef(JSON.stringify(b))
   const set = (p: Partial<Blueprint>) => setB((x) => ({ ...x, ...p })), edit = (i: number, p: Partial<Item>) => set({ items: b.items.map((x, k) => (k === i ? { ...x, ...p } : x)) })
   useEffect(() => {
     let on = true; setPool(null)
@@ -71,11 +71,9 @@ function Form({ cat, src, copy }: { cat: Catalog; src?: Blueprint; copy: boolean
     if (b.items.length && !await ask('Đổi môn hoặc khối?', 'Các dòng của ma trận đang theo chủ đề của môn, khối cũ nên sẽ bị xóa.', 'Đổi', true)) return
     set({ ...p, items: [] })
   }
-  const fill = () => {
-    const has = new Set(b.items.map((i) => `${i.topic_id}|${i.lesson_id}`)), more = allItems(cat, b.subject_id, b.grade).filter((i) => !has.has(`${i.topic_id}|${i.lesson_id}`))
-    if (!more.length) return toast(topics.length ? 'Ma trận đã có đủ các bài' : 'Môn và khối này chưa có chủ đề')
-    if (b.items.length + more.length > 100) return toastError('Ma trận tối đa 100 dòng.')
-    set({ items: [...b.items, ...more] })
+  const drop = async (g: { i: Item; at: number }[]) => {
+    if (g.some(({ i }) => count(i) || i.goal.trim()) && !await ask('Bỏ chủ đề khỏi ma trận?', 'Số câu và yêu cầu cần đạt đã nhập ở các dòng của chủ đề này sẽ mất.', 'Bỏ', true)) return
+    set({ items: b.items.filter((_, k) => !g.some((x) => x.at === k)) })
   }
   const store = async () => {
     // Dòng thêm sẵn mà không đặt số câu và không ghi yêu cầu thì bỏ, để ma trận gọn
@@ -109,26 +107,58 @@ function Form({ cat, src, copy }: { cat: Catalog; src?: Blueprint; copy: boolean
       <section className="panel">
         <div className="between"><div className="seg bp-tabs" role="radiogroup" aria-label="Bảng">{([['n', 'Ma trận số câu'], ['goal', 'Yêu cầu cần đạt']] as const).map(([k, l]) =>
           <label key={k} className={tab === k ? 'on' : ''}><input type="radio" name="tab" checked={tab === k} onChange={() => setTab(k)} />{l}</label>)}</div>
-          <div className="actions"><button className="btn" onClick={fill}><ListPlus size={18} />Thêm mọi bài của khối {b.grade}</button><button className="btn" onClick={() => set({ items: [...b.items, newItem()] })}><Plus size={18} />Thêm dòng</button></div></div>
-        {!b.items.length ? <Empty title="Ma trận chưa có dòng nào">{topics.length ? 'Bấm “Thêm mọi bài” để có sẵn toàn bộ chủ đề và bài học, hoặc thêm từng dòng.' : <>Môn và khối này chưa có chủ đề. Hãy thêm trong mục <Link to="/chu-de">Chủ đề</Link> trước.</>}</Empty> : <>
-          {tab === 'n' && <p className="muted">Số nhỏ dưới mỗi ô là số câu đang có trong ngân hàng.{short > 0 && <b className="warn"> {short} ô đang thiếu câu.</b>}</p>}
+          {topics.length > 0 && <button className="btn primary" onClick={() => setPick(true)}><ListChecks size={18} />Chọn chủ đề, bài học</button>}</div>
+        {!b.items.length ? <Empty title="Ma trận chưa có dòng nào">{topics.length ? 'Bấm “Chọn chủ đề, bài học”. Mỗi chủ đề có thể lấy câu từ cả chủ đề lớn, hoặc chi tiết từng bài.' : <>Môn và khối này chưa có chủ đề. Hãy thêm trong mục <Link to="/chu-de">Chủ đề</Link> trước.</>}</Empty> : <>
+          {tab === 'n' && <p className="muted">Số nhỏ dưới mỗi ô là số câu còn dùng được trong ngân hàng.{short > 0 && <b className="warn"> {short} ô đang thiếu câu.</b>}</p>}
           <div className="table bp"><table>
             <thead><tr><th rowSpan={2}>TT</th><th rowSpan={2}>Chủ đề, bài học</th>{tab === 'n' ? QTYPES.map((q) => <th key={q} colSpan={3} className={'grp ' + q}>{TYPES[q].name}</th>) : <th rowSpan={2}>Yêu cầu cần đạt</th>}<th rowSpan={2} className="num">Số câu</th><th rowSpan={2} /></tr>
               <tr>{tab === 'n' && QTYPES.flatMap((q) => LV.map((k) => <th key={q + k} className={k ? '' : 'edge'}>{LEVELS[k + 1]}</th>))}</tr></thead>
-            <tbody>{b.items.map((i, x) => <tr key={x}><td>{x + 1}</td>
-              <td className="bp-topic"><select aria-label={`Chủ đề dòng ${x + 1}`} value={i.topic_id ?? ''} onChange={(e) => edit(x, { topic_id: +e.target.value || null, lesson_id: null })}><option value="">Chọn chủ đề</option>{topics.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}{lost(i) && <option value={i.topic_id!}>(đã bị xóa)</option>}</select>
-                <select aria-label={`Bài học dòng ${x + 1}`} value={i.lesson_id ?? ''} disabled={!i.topic_id} onChange={(e) => edit(x, { lesson_id: +e.target.value || null })}><option value="">Cả chủ đề</option>{cat.lessons.filter((l) => l.topic_id === i.topic_id).map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}{lost(i) && i.lesson_id && <option value={i.lesson_id}>(đã bị xóa)</option>}</select>
-                {lost(i) && <small className="warn">Chủ đề hoặc bài đã bị xóa, hãy chọn lại</small>}</td>
+            <tbody>{groupItems(b.items).map(([tid, g], no) => { const topic = topics.find((o) => o.id === tid)?.name; return <Fragment key={tid}>
+              <tr className="bp-group"><td>{no + 1}</td><td><b>{topic ?? 'Chủ đề đã bị xóa'}</b></td>
+                {tab === 'n' ? QTYPES.flatMap((q) => LV.map((k) => <td key={q + k} className={'mid' + (k ? '' : ' edge')}>{sum(g.map(({ i }) => i.n[q][k])) || ''}</td>)) : <td />}
+                <td className="num"><b>{sum(g.map(({ i }) => count(i)))}</b></td><td><button className="icon" aria-label={`Bỏ chủ đề ${topic ?? ''}`} title="Bỏ cả chủ đề" onClick={() => drop(g)}><Trash2 size={16} /></button></td></tr>
+              {g.map(({ i, at: x }) => <tr key={x}><td />
+              <td className="bp-topic">{i.lesson_id == null ? <>Cả chủ đề <small>Lấy từ mọi bài, kể cả câu chưa xếp bài</small></> : cat.lessons.find((l) => l.id === i.lesson_id)?.name ?? 'Bài học'}
+                {lost(i) && <small className="warn">Đã bị xóa khỏi danh mục, hãy bỏ dòng này</small>}</td>
               {tab === 'n' ? QTYPES.flatMap((q) => LV.map((k) => <Cell key={q + k} q={q} k={k} i={i} no={x + 1} info={pool && i.topic_id ? cell(b.items, pool, i, q, k) : null}
                 set={(v) => edit(x, { n: { ...i.n, [q]: i.n[q].map((o, j) => (j === k ? v : o)) } })} />))
                 : <td className="bp-goal"><textarea rows={3} maxLength={3000} aria-label={`Yêu cầu cần đạt dòng ${x + 1}`} placeholder={'Biết: …\nHiểu: …\nVận dụng: …'} value={i.goal} onChange={(e) => edit(x, { goal: e.target.value })} /></td>}
-              <td className="num"><b>{count(i)}</b></td><td><button className="icon" aria-label={`Bỏ dòng ${x + 1}`} title="Bỏ dòng" onClick={() => set({ items: b.items.filter((_, k) => k !== x) })}><X size={16} /></button></td></tr>)}</tbody>
+              <td className="num"><b>{count(i)}</b></td><td><button className="icon" aria-label={`Bỏ dòng ${x + 1}`} title="Bỏ dòng" onClick={() => set({ items: b.items.filter((_, k) => k !== x) })}><X size={16} /></button></td></tr>)}</Fragment> })}</tbody>
             {tab === 'n' && <tfoot><tr><td /><td>Tổng số câu</td>{QTYPES.flatMap((q) => LV.map((k) => <td key={q + k} className={'mid' + (k ? '' : ' edge')}>{t.col(q, k)}</td>))}<td className="num">{t.n}</td><td /></tr></tfoot>}
           </table></div>
           <div className="bp-sum">{t.levels.map((l, k) => <div key={k}><span>{LEVELS[k + 1]}</span><b>{Math.round(l.percent * 10) / 10}%</b><small>{l.n} câu, {fmtScore(l.points)} điểm</small></div>)}
             <div><span>Cả đề</span><b>{fmtScore(t.points)} điểm</b><small>{t.n} câu{t.n > 0 && Math.abs(t.points - 10) > 0.001 && '. Kết quả tự quy về thang 10'}</small></div></div></>}
       </section>
+      {pick && <Picker cat={cat} topics={topics} b={b} pool={pool} onClose={() => setPick(false)} onDone={(items) => { set({ items }); setPick(false) }} />}
     </>
+  )
+}
+
+/** Cây chủ đề và bài: chọn cả chủ đề lớn, hoặc từng bài trong chủ đề, hoặc kết hợp */
+function Picker({ cat, topics, b, pool, onClose, onDone }: { cat: Catalog; topics: Topic[]; b: Blueprint; pool: Pool | null; onClose: () => void; onDone: (i: Item[]) => void }) {
+  const [sel, setSel] = useState(() => new Set(b.items.map(itemKey)))
+  const lessons = (t: number) => cat.lessons.filter((l) => l.topic_id === t), key = (topic_id: number, lesson_id: number | null = null) => itemKey({ topic_id, lesson_id })
+  const flip = (keys: string[], v: boolean) => { const n = new Set(sel); keys.forEach((k) => (v ? n.add(k) : n.delete(k))); setSel(n) }
+  const has = (t: number, l?: number) => sum((pool ?? []).filter((p) => p.topic_id === t && (l == null || p.lesson_id === l)).map((p) => p.n))
+  const wide = topics.map((t) => key(t.id)), fine = topics.flatMap((t) => { const ls = lessons(t.id); return ls.length ? ls.map((l) => key(t.id, l.id)) : [key(t.id)] })
+  const lose = b.items.filter((i) => !sel.has(itemKey(i)) && (count(i) || i.goal.trim())).length
+  const done = () => {
+    const kept = b.items.filter((i) => sel.has(itemKey(i))), old = new Set(kept.map(itemKey))
+    const more = [...wide, ...topics.flatMap((t) => lessons(t.id).map((l) => key(t.id, l.id)))].filter((k) => sel.has(k) && !old.has(k)).map((k) => { const [t, l] = k.split('|'); return newItem(+t, +l || null) })
+    if (kept.length + more.length > 100) return toastError('Ma trận tối đa 100 dòng.')
+    onDone(sortItems([...kept, ...more], cat))
+  }
+  const box = (k: string, label: string, n: number, sub = false) => <label className={'check' + (sub ? ' sub' : '')} key={k}><input type="checkbox" checked={sel.has(k)} onChange={(e) => flip([k], e.target.checked)} /><span>{label} <small>{n} câu</small></span></label>
+  return (
+    <Modal title="Chọn chủ đề, bài học" onClose={onClose} footer={<><span className="muted">{sel.size} dòng{lose > 0 && <b className="warn">. {lose} dòng đã nhập số câu sẽ bị bỏ</b>}</span><button className="btn primary" onClick={done}>Đưa vào ma trận</button></>}>
+      <div className="stack">
+        <p className="muted">Chọn <b>Cả chủ đề</b> để bốc câu từ mọi bài, hoặc chọn từng bài để đặt số câu riêng. Có thể kết hợp cả hai.</p>
+        <div className="actions"><button className="btn" onClick={() => setSel(new Set(wide))}>Mọi chủ đề lớn</button><button className="btn" onClick={() => setSel(new Set(fine))}>Chi tiết mọi bài</button><button className="btn link" onClick={() => setSel(new Set())}>Bỏ chọn hết</button></div>
+        <ul className="rows tree">{topics.map((t) => { const ls = lessons(t.id), ks = ls.map((l) => key(t.id, l.id)), on = ks.length > 0 && ks.every((k) => sel.has(k)); return <li key={t.id}><div className="between"><b>{t.name}</b>
+          {ks.length > 0 && <button className="btn link" onClick={() => flip(ks, !on)}>{on ? 'Bỏ các bài' : `Chọn cả ${ks.length} bài`}</button>}</div>
+          {box(key(t.id), 'Cả chủ đề', has(t.id))}{ls.map((l) => box(key(t.id, l.id), l.name, has(t.id, l.id), true))}{!ls.length && <small>Chưa có bài học. Thêm trong mục Chủ đề nếu muốn chia chi tiết.</small>}</li> })}</ul>
+      </div>
+    </Modal>
   )
 }
 

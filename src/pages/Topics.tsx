@@ -51,9 +51,9 @@ function Page({ cat, reload }: { cat: Catalog; reload: () => void }) {
           <div className="between"><h2>{subject} {m.grade}</h2>
             <div className="seg" role="radiogroup" aria-label="Khối">{[10, 11, 12].map((g) => <label key={g} className={m.grade === g ? 'on' : ''}><input type="radio" name="grade" checked={m.grade === g} onChange={() => pick({ grade: g })} />Khối {g}</label>)}</div></div>
           {!list.length ? <Empty title="Chưa có chủ đề">Bấm “Thêm chủ đề” để dán danh sách, hoặc “Nhập từ Excel” để đưa lên cả tệp.</Empty> :
-            <ul className="rows">{list.map((t) => { const ls = cat.lessons.filter((l) => l.topic_id === t.id), on = open.has(t.id), link = `/cau-hoi?mon=${t.subject_id}&khoi=${t.grade}&chude=${t.id}`; return <li key={t.id} className="topic"><div>
+            <ul className="rows">{list.map((t) => { const ls = cat.lessons.filter((l) => l.topic_id === t.id), rest = t.questions - ls.reduce((s, l) => s + l.questions, 0), on = open.has(t.id), link = `/cau-hoi?mon=${t.subject_id}&khoi=${t.grade}&chude=${t.id}`; return <li key={t.id} className="topic"><div>
               <button className="icon" aria-expanded={on} aria-label={`Bài học của ${t.name}`} title="Xem bài học" onClick={() => flip(t.id)}>{on ? <ChevronDown size={18} /> : <ChevronRight size={18} />}</button>
-              <span><b>{t.name}</b> <small><Link to={link}>{t.questions} câu hỏi</Link>, {ls.length} bài học</small></span>
+              <span><b>{t.name}</b> <small><Link to={link}>{t.questions} câu hỏi</Link>, {ls.length} bài học{ls.length > 0 && rest > 0 && <>, <Link className="warn" to={`${link}&bai=none`}>{rest} câu chưa xếp bài</Link></>}</small></span>
               {t.mine && <span className="row-actions"><button className="icon" aria-label={`Đổi tên ${t.name}`} title="Đổi tên" onClick={() => setRen({ ...t, lesson: false })}><Pencil size={16} /></button>
                 <button className="icon" aria-label={`Xóa ${t.name}`} title="Xóa" onClick={() => del(t)}><Trash2 size={16} /></button></span>}</div>
               {on && <ul className="rows lessons">{ls.map((l) => <li key={l.id}><span>{l.name} <small><Link to={`${link}&bai=${l.id}`}>{l.questions} câu hỏi</Link></small></span>

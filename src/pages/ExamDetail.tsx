@@ -151,7 +151,7 @@ function Stats({ id }: { id: number }) {
           <button className="btn" disabled={busy} onClick={() => run(async () => { const r = await rpc('regrade_exam', { p_id: id }); toast(`Đã chấm lại ${r.count} bài`); await reload() })}><RefreshCw size={17} />Chấm lại sau khi sửa đáp án</button></div>
         <div className="table"><table>
           <thead><tr><th>Câu</th><th>Nội dung</th><th>Tỉ lệ đạt</th><th className="num">Bỏ trống</th></tr></thead>
-          <tbody>{rows.map((x) => <tr key={x.id}><td className="nowrap">{TYPES[x.type as 'mcq'].short}, câu {x.no}</td><td className="clip"><MathText text={x.content} /><small>{LEVELS[x.level]}{x.topic && ` · ${x.topic}`}</small></td>
+          <tbody>{rows.map((x) => <tr key={x.id}><td className="nowrap">{TYPES[x.type as 'mcq'].short}, câu {x.no}</td><td className="clip"><MathText text={x.content} /><small>{LEVELS[x.level]}{x.topic && ` · ${x.topic}`}{x.lesson && ` · ${x.lesson}`}</small></td>
             <td><span className="doing"><progress max={100} value={x.pct} aria-label="Tỉ lệ đạt" /><b>{x.pct}%</b>{x.pct < 40 && <em className="mark wrong">Khó</em>}</span></td><td className="num">{x.blank}</td></tr>)}</tbody>
         </table></div>
       </section>

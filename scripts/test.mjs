@@ -144,6 +144,17 @@ await test('bài học nằm trong chủ đề; sai chủ đề bị từ chối
   const left = (await rpc('list_questions', { p_token: gv, p_filter: { topic_id: t.id } })).rows; assert.equal(left.length, 2); assert.equal(left[0].lesson_id, null)
   for (const id of [a, b]) await rpc('delete_question', { p_token: gv, p_id: id })
 })
+await test('xếp nhiều câu vào bài cùng lúc, đúng quyền; lọc câu chưa xếp bài', async () => {
+  const { ids: qs } = await rpc('save_questions', { p_token: gv, p_rows: [1, 2, 3].map((i) => ({ ...Q[0], grade: 10, content: 'xep' + i, topic: 'Menh de' })) })
+  const c = await rpc('catalog', { p_token: gv }), t = c.topics.find((x) => x.name === 'Menh de'), l = c.lessons.find((x) => x.topic_id === t.id), o = c.lessons.find((x) => x.topic_id !== t.id), go = (d, tk = gv) => rpc('assign_questions', { p_token: tk, p_ids: qs.slice(0, 2), ...d })
+  const none = async () => (await rpc('list_questions', { p_token: gv, p_filter: { topic_id: t.id, lesson_id: 'none' } })).total
+  assert.equal(await none(), 3)
+  await fails(go({ p_topic: t.id, p_lesson: o.id }), /không thuộc chủ đề/); await fails(go({ p_topic: c.topics.find((x) => x.grade === 12).id }), /môn và khối/)
+  await fails(go({ p_topic: t.id }, gv2), /của mình/); await fails(go({}), /Chưa chọn/); await fails(go({ p_level: 4 }), /không hợp lệ/); await assert.rejects(go({ p_level: 2 }, s1), (e) => e.code === 'PT403')
+  assert.equal((await go({ p_topic: t.id, p_lesson: l.id })).count, 2); assert.equal(await none(), 1)
+  await go({ p_level: 3 }); const r = (await rpc('list_questions', { p_token: gv, p_filter: { lesson_id: l.id } })).rows; assert.deepEqual(r.map((x) => [x.lesson_id, x.level, x.answer]), [[l.id, 3, 0], [l.id, 3, 0]])
+  for (const id of qs) await rpc('delete_question', { p_token: gv, p_id: id })
+})
 // Ngân hàng khối 10: bài A có 3 câu Biết, bài B có 2, 1 câu chưa xếp bài; thêm 1 câu nhập trùng và 1 câu Đúng/Sai mức Hiểu
 const bank = { subject_id, grade: 10, topic: 'Ma tran' }, mk1 = (content, lesson_name, x = {}) => ({ ...Q[0], ...bank, content, lesson_name, ...x })
 const bk = (await rpc('save_questions', { p_token: gv, p_rows: [mk1('a1', 'A'), mk1('a2', 'A'), mk1('a3', 'A'), mk1('b1', 'B'), mk1('b2', 'B'), mk1('c1', ''), mk1('a1', 'A'), { ...Q[2], ...bank, lesson_name: 'B', level: 2 }] })).ids

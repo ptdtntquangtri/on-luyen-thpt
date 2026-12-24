@@ -8,6 +8,8 @@ export type Parsed = Pick<Question, 'type' | 'content' | 'options' | 'answer' | 
 }
 export const sameName = (s: string) => s.normalize('NFC').toLowerCase().replace(/\s+/g, ' ').trim()
 
+/** So tên bài, bỏ qua số thứ tự: “Bài 2. Cực trị” = “Cực trị” */
+export const lessonKey = (s: string) => { const k = sameName(s); return k.replace(/^bài( học)?\s*\d+\s*[.:)–-]?\s*/, '') || k }
 const levelOf = (s: string): number | null => {
   const t = sameName(s)
   return /^(1|nb|b|nhận biết|biết)$/.test(t) ? 1 : /^(2|th|h|thông hiểu|hiểu)$/.test(t) ? 2 : /^(3|4|vd|vdc|vận dụng|vận dụng cao)$/.test(t) ? 3 : null
@@ -41,8 +43,11 @@ function check(q: Parsed): Parsed {
 export function parseQuestions(text: string): Parsed[] {
   const blocks: { no: string; topic: string; lesson: string; level: number | null; body: string[] }[] = []
   let topic = '', lesson = '', cur: (typeof blocks)[number] | null = null
-  for (const line of text.normalize('NFC').replace(/\r/g, '').replace(/\u00a0/g, ' ').split('\n')) {
-    const q = line.match(/^\s*Câu\s+(\d+)\s*(?:[.:)]|(?=[[(]))\s*(.*)$/i), t = line.match(/^\s*Chủ đề(?:\s+\d+)?\s*[:.]\s*(.+)$/i), l = line.match(/^\s*Bài học(?:\s+\d+)?\s*[:.]\s*(.+)$/i)
+  const lines = text.normalize('NFC').replace(/\r/g, '').replace(/\u00a0/g, ' ').split('\n')
+  // “Bài 2. Cực trị” là tên bài khi đứng ngay trước một câu hoặc một phần; ở chỗ khác có thể là nội dung câu hỏi
+  const heading = (i: number) => { const m = lines[i].match(/^\s*(Bài\s+\d+\s*[.:]\s*\S.{0,140})$/i); return m && /^\s*(Câu\s+\d+\s*[.:)[(]|PHẦN\s+([IVX]+|\d+)\b)/i.test(lines.slice(i + 1).find((x) => x.trim()) ?? '') ? m : null }
+  for (const [i, line] of lines.entries()) {
+    const q = line.match(/^\s*Câu\s+(\d+)\s*(?:[.:)]|(?=[[(]))\s*(.*)$/i), t = line.match(/^\s*Chủ đề(?:\s+\d+)?\s*[:.]\s*(.+)$/i), l = line.match(/^\s*Bài học(?:\s+\d+)?\s*[:.]\s*(.+)$/i) ?? heading(i)
     if (q) {
       const lv = q[2].match(/^[[(]\s*([^\])]{1,20})\s*[\])]\s*[.:]?\s*/), level = lv ? levelOf(lv[1]) : null
       blocks.push((cur = { no: q[1], topic, lesson, level, body: [level ? q[2].slice(lv![0].length) : q[2]] }))
