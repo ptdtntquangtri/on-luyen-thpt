@@ -1,6 +1,6 @@
-import { lazy, Suspense, useState } from 'react'
+import { lazy, Suspense, useEffect, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
-import { ArrowRight, Clock, QrCode, ShieldAlert } from 'lucide-react'
+import { ArrowRight, Clock, Maximize, QrCode, ShieldAlert } from 'lucide-react'
 import { rpc } from '../lib/api'
 import { fmtScore, fmtTime, QTYPES, SHOW, TYPES } from '../lib/util'
 import { Empty, Failed, Loading, Modal, useBusy, useLoad } from '../components/ui'
@@ -54,6 +54,47 @@ export function StudentHome() {
   )
 }
 
+/** Phòng chờ thi trực tiếp: hỏi máy chủ vài giây một lần, giáo viên bấm bắt đầu thì tự vào làm bài */
+function WaitRoom({ e, busy, start, reload }: { e: any; busy: boolean; start: () => Promise<void>; reload: () => void }) {
+  const { user } = useAuth(), [count, setCount] = useState(0), [go, setGo] = useState(false), [off, setOff] = useState(false), [full, setFull] = useState(!!document.fullscreenElement)
+  useEffect(() => {
+    let t = 0, end = false, lock: any
+    const poll = async () => {
+      try {
+        const r = await rpc('join_room', { p_code: e.code }); if (end) return
+        setOff(false); setCount(r.count ?? 0)
+        if (r.state === 'run') { setGo(true); return void start() }
+        if (!r.state) reload() // thầy cô đã đóng phòng
+      } catch (x) { if (end) return; if ((x as any).offline) setOff(true); else reload() }
+      t = window.setTimeout(poll, 2000 + Math.random() * 1000)
+    }
+    poll()
+    const awake = () => { if (!document.hidden) (navigator as any).wakeLock?.request('screen').then((l: any) => { lock = l }, () => {}) } // giữ màn hình sáng trong lúc chờ
+    const fs = () => setFull(!!document.fullscreenElement)
+    awake(); document.addEventListener('visibilitychange', awake); document.addEventListener('fullscreenchange', fs)
+    return () => { end = true; clearTimeout(t); lock?.release?.().catch(() => {}); document.removeEventListener('visibilitychange', awake); document.removeEventListener('fullscreenchange', fs) }
+  }, [e.code])
+  return (
+    <article className="intro waiting">
+      <p className="muted">{e.subject} · {e.teacher}</p>
+      <h1>{e.title}</h1>
+      <div className="wait-box" role="status">
+        <Loading />
+        <h2>{go ? 'Bắt đầu!' : `${user!.full_name} đã vào phòng`}</h2>
+        <p>{go ? 'Đang mở đề…' : off ? 'Mất mạng, đang kết nối lại…' : 'Em chờ thầy cô bấm bắt đầu. Đề sẽ tự mở, em không cần tải lại trang.'}</p>
+        {count > 1 && !go && <small>{count} bạn đang trong phòng</small>}
+      </div>
+      {go && !busy && <button className="btn primary big" onClick={start}>Vào làm bài</button>}
+      {!go && e.guard && !full && document.fullscreenEnabled && <button className="btn" onClick={() => enterFull()}><Maximize size={18} />Vào toàn màn hình trước</button>}
+      <ul className="plain">
+        <li>Thời gian làm bài: {e.duration_min} phút, cả lớp bắt đầu và kết thúc cùng lúc.</li>
+        <li>Điểm của em hiện trên màn hình lớp ngay khi nộp. Bằng điểm thì bạn nộp sớm hơn xếp trên.</li>
+        {e.guard && <li>Bài có giám sát: không chuyển tab, không mở ứng dụng khác{e.max_leaves > 0 && <>. Rời màn hình đến <b>lần thứ {e.max_leaves}</b> thì bài tự nộp</>}.</li>}
+      </ul>
+    </article>
+  )
+}
+
 export function ExamIntro() {
   const { code = '' } = useParams(), nav = useNavigate(), [busy, run] = useBusy()
   const { data: e, error, reload } = useLoad(() => rpc('exam_info', { p_code: code }, { retries: 3 }), [code])
@@ -61,13 +102,14 @@ export function ExamIntro() {
   if (!e) return <Loading />
   const now = new Date(e.server_now), left = Math.max(0, e.max_attempts - e.used)
   const block = e.open_attempt ? '' : e.status !== 'open' ? 'Bài kiểm tra đã đóng.' : e.opens_at && new Date(e.opens_at) > now ? `Bài mở lúc ${fmtTime(e.opens_at)}.`
-    : e.closes_at && new Date(e.closes_at) <= now ? 'Bài kiểm tra đã hết hạn làm.' : !left ? 'Em đã dùng hết số lượt làm bài.' : ''
+    : e.closes_at && new Date(e.closes_at) <= now ? 'Bài kiểm tra đã hết hạn làm.' : e.room?.done ? 'Em đã nộp bài trong lượt thi này. Thầy cô sẽ công bố kết quả trên màn hình lớp.' : !left ? 'Em đã dùng hết số lượt làm bài.' : ''
   const start = () => run(async () => {
     const full = e.guard ? enterFull() : null // trình duyệt chỉ cho mở toàn màn hình ngay lúc bấm nút
-    try { handoff.attempt = await rpc('start_attempt', { p_code: code }, { retries: 5 }) } catch (x) { exitFull(); throw x }
+    try { handoff.attempt = await rpc('start_attempt', { p_code: code }, { retries: 5 }) } catch (x) { exitFull(); reload(); throw x }
     await Promise.race([full, new Promise((ok) => setTimeout(ok, 1500))])
     nav(`/bai/${handoff.attempt!.id}`, { replace: true })
   })
+  if (e.room?.state === 'lobby' && !block && !e.open_attempt) return <WaitRoom e={e} busy={busy} start={start} reload={reload} />
   return (
     <article className="intro">
       <p className="muted">{e.subject} · {e.teacher}</p>

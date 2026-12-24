@@ -317,6 +317,33 @@ await test('nâng cấp: chỉ bật giám sát cho bài kiểm tra chưa ai là
   const g = async (id) => (await rpc('get_exam', { p_token: gv, p_id: id })).guard
   assert.deepEqual([await g(fresh.id), await g(prac.id), await g(ex.id)], [true, false, false])
 })
+await test('thi trực tiếp: phòng chờ, bắt đầu cùng lúc, xếp hạng, thu bài khi hết giờ', async () => {
+  const mk = async (d = {}) => (await rpc('save_exam', { p_token: gv, p_data: { title: 'Truc tiep', subject_id, question_ids: ids, class_ids: [classId], duration_min: 10, show_result: 'review', ...d } })).id
+  const id = await mk(), code = (await rpc('get_exam', { p_token: gv, p_id: id })).code
+  const st = async (r) => rpc('room_state', { p_token: gv, p_room: r }), status = async () => (await rpc('get_exam', { p_token: gv, p_id: id })).status
+  const [a, b, c] = [await login('hs3'), await login('hs4'), await login('hs5')], join = (tk) => rpc('join_room', { p_token: tk, p_code: code }), begin = (tk) => rpc('start_attempt', { p_token: tk, p_code: code })
+  await fails(rpc('open_room', { p_token: gv2, p_exam: id }), /Không tìm thấy/); await assert.rejects(rpc('open_room', { p_token: a, p_exam: id }), (e) => e.code === 'PT403'); await fails(rpc('open_room', { p_token: gv, p_exam: await mk({ question_ids: [] }) }), /chưa có câu hỏi/)
+  // Đóng phòng khi chưa bắt đầu: đề trở lại bản nháp
+  const r0 = (await rpc('open_room', { p_token: gv, p_exam: id })).id; assert.equal((await rpc('open_room', { p_token: gv, p_exam: id })).id, r0); await rpc('end_room', { p_token: gv, p_room: r0 }); assert.equal(await status(), 'draft'); await fails(st(r0), /đã được đóng/)
+  const r = (await rpc('open_room', { p_token: gv, p_exam: id })).id; await fails(rpc('start_room', { p_token: gv, p_room: r }), /Chưa có học sinh/); await fails(rpc('room_state', { p_token: gv2, p_room: r }), /Không tìm thấy/)
+  assert.deepEqual(await join(a), { state: 'lobby', count: 1 }); assert.deepEqual(await join(b), { state: 'lobby', count: 2 }); await join(a)
+  await fails(begin(a), /chờ thầy cô/); assert.deepEqual((await rpc('exam_info', { p_token: a, p_code: code })).room, { state: 'lobby', done: false })
+  let s = await st(r); assert.deepEqual(s.members.map((m) => [m.name, m.online, m.attempt]), [['hs3', true, null], ['hs4', true, null]]); assert.ok(s.absent.includes('hs5') && !s.absent.includes('hs3'))
+  await rpc('start_room', { p_token: gv, p_room: r }); await rpc('start_room', { p_token: gv, p_room: r }); assert.equal((await join(a)).state, 'run')
+  const pa = await begin(a), pb = await begin(b), pc = await begin(c) // hs5 vào muộn, không qua phòng chờ
+  s = await st(r); for (const p of [pa, pb, pc]) assert.ok(+new Date(p.deadline) <= +new Date(s.ends_at)); assert.equal(s.members.length, 3); assert.equal((await begin(a)).id, pa.id)
+  await rpc('submit_attempt', { p_token: a, p_id: pa.id, p_answers: solve(pa, 2) }); await rpc('submit_attempt', { p_token: b, p_id: pb.id, p_answers: solve(pb) }); await rpc('save_answers', { p_token: c, p_id: pc.id, p_answers: solve(pc, 0) })
+  s = await st(r); const by = (n) => s.members.find((m) => m.name === n); assert.equal(s.state, 'run'); assert.equal(by('hs4').score, 10); assert.ok(by('hs3').score < 10 && by('hs3').submitted_at); assert.deepEqual([by('hs5').score, by('hs5').answered], [null, 4])
+  await fails(begin(a), /hết số lượt/); await fails(join(a), /hết số lượt/); assert.equal((await rpc('exam_info', { p_token: a, p_code: code })).room.done, true)
+  // Hết giờ: lần hỏi kế tiếp của giáo viên thu nốt bài và công bố, đề đóng lại
+  await db.query(`update app.rooms set ends_at = now() - interval '8 seconds' where id = ${r}`); s = await st(r); assert.equal(s.state, 'done'); assert.ok(by('hs5').submitted_at && by('hs5').score > 0); assert.equal(await status(), 'closed'); assert.equal((await st(r)).members.length, 3)
+  // Đề đang mở sẵn để tự làm: phòng kết thúc thì vẫn mở; đóng đề thì phòng kết thúc theo; đang có người làm thì không mở phòng được
+  const o = await mkExam({ max_attempts: 3 }), go = (tk) => rpc('start_attempt', { p_token: tk, p_code: o.code }), pre = await go(a); await fails(rpc('open_room', { p_token: gv, p_exam: o.id }), /Đang có học sinh làm/); await rpc('submit_attempt', { p_token: a, p_id: pre.id, p_answers: {} })
+  const run = async () => { const x = (await rpc('open_room', { p_token: gv, p_exam: o.id })).id; await rpc('join_room', { p_token: a, p_code: o.code }); await rpc('start_room', { p_token: gv, p_room: x }); return x }
+  const r2 = await run(), p2 = await go(a); await rpc('submit_attempt', { p_token: a, p_id: p2.id, p_answers: {} }); await fails(go(a), /đã nộp bài trong lượt/); await rpc('end_room', { p_token: gv, p_room: r2 }); assert.equal((await rpc('get_exam', { p_token: gv, p_id: o.id })).status, 'open'); assert.equal((await st(r2)).members[0].attempt, p2.id)
+  const r3 = await run(), p3 = await go(a); await rpc('set_exam_status', { p_token: gv, p_id: o.id, p_status: 'closed' }); s = await st(r3); assert.equal(s.state, 'done'); assert.ok(s.members[0].submitted_at); assert.equal(s.members[0].attempt, p3.id); assert.equal((await rpc('get_exam', { p_token: gv, p_id: o.id })).rooms.length, 2)
+  await rpc('delete_exam', { p_token: gv, p_id: id }); await rpc('delete_exam', { p_token: gv, p_id: o.id })
+})
 await test('chế độ "không công bố điểm" không lộ điểm', async () => {
   const e = await mkExam({ show_result: 'none' }), s = await login('hs7'), a = await rpc('start_attempt', { p_token: s, p_code: e.code })
   await rpc('submit_attempt', { p_token: s, p_id: a.id, p_answers: solve(a) })

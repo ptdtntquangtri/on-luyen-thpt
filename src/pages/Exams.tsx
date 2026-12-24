@@ -24,7 +24,7 @@ export default function Exams() {
           <thead><tr><th>Đề thi</th><th>Mã</th><th>Trạng thái</th><th>Lớp</th><th className="num">Số câu</th><th className="num">Phút</th><th className="num">Lượt làm</th></tr></thead>
           <tbody>{rows.map((e) => (
             <tr key={e.id}><td><Link to={`/de-thi/${e.id}`}><strong>{e.title}</strong></Link><small>{e.subject} {e.grade}{e.kind === 'practice' && ' · luyện tập'}{user!.role === 'admin' && ` · ${e.owner}`}{e.closes_at && ` · hạn ${fmtTime(e.closes_at)}`}</small></td>
-              <td><code>{e.code}</code></td><td><span className={'tag ' + e.status}>{STATUS[e.status]}</span></td><td>{e.classes.join(', ') || 'Mọi lớp'}</td>
+              <td><code>{e.code}</code></td><td><span className={'tag ' + e.status}>{STATUS[e.status]}</span>{e.room && <Link className="room-link" to={`/truc-tiep/${e.room}`}>Đang thi trực tiếp</Link>}</td><td>{e.classes.join(', ') || 'Mọi lớp'}</td>
               <td className="num">{e.questions}</td><td className="num">{e.duration_min}</td><td className="num">{e.attempts}</td></tr>))}</tbody>
         </table></div>)}
     </>

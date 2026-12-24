@@ -202,6 +202,31 @@ do $$ begin
 end $$;
 alter table app.attempts add column if not exists forced boolean not null default false; -- bị thu do rời màn hình quá số lần
 
+-- Phòng thi trực tiếp trên lớp: lobby = đang chờ cả lớp vào, run = đang làm bài, done = đã công bố kết quả
+create table if not exists app.rooms (
+  id          bigint generated always as identity primary key,
+  exam_id     bigint not null references app.exams(id) on delete cascade,
+  state       text not null default 'lobby' check (state in ('lobby','run','done')),
+  prev_status text not null,                 -- trạng thái đề trước khi mở phòng, để trả lại khi đóng phòng
+  opened_at   timestamptz not null default now(),
+  started_at  timestamptz,
+  ends_at     timestamptz                    -- giờ kết thúc chung của cả lớp
+);
+create unique index if not exists rooms_active_idx on app.rooms(exam_id) where state <> 'done';
+create index if not exists rooms_exam_idx on app.rooms(exam_id);
+alter table app.rooms enable row level security;
+create table if not exists app.room_members (
+  room_id    bigint references app.rooms(id) on delete cascade,
+  student_id uuid   references app.users(id) on delete cascade,
+  joined_at  timestamptz not null default now(),
+  seen_at    timestamptz not null default now(),
+  primary key (room_id, student_id)
+);
+create index if not exists room_members_student_idx on app.room_members(student_id);
+alter table app.room_members enable row level security;
+alter table app.attempts add column if not exists room_id bigint references app.rooms(id) on delete set null;
+create index if not exists attempts_room_idx on app.attempts(room_id) where room_id is not null;
+
 insert into app.subjects(name) values
   ('Toán'),('Ngữ văn'),('Tiếng Anh'),('Vật lí'),('Hóa học'),('Sinh học'),
   ('Lịch sử'),('Địa lí'),('Giáo dục kinh tế và pháp luật'),('Tin học'),('Công nghệ')
@@ -1105,6 +1130,7 @@ begin
       'closes_at', e.closes_at, 'owner', o.full_name,
       'questions', (select count(*) from exam_questions where exam_id = e.id),
       'attempts', (select count(*) from attempts where exam_id = e.id),
+      'room', (select id from rooms where exam_id = e.id and state <> 'done'),
       'classes', (select coalesce(jsonb_agg(c.name order by c.name), '[]') from exam_classes ec join classes c on c.id = ec.class_id where ec.exam_id = e.id)
     ) order by e.id desc), '[]')
     from exams e join subjects s on s.id = e.subject_id join users o on o.id = e.owner_id
@@ -1118,6 +1144,8 @@ begin
   return to_jsonb(e) || jsonb_build_object(
     'subject', (select name from subjects where id = e.subject_id),
     'has_attempts', exists (select 1 from attempts where exam_id = e.id),
+    'rooms', (select coalesce(jsonb_agg(jsonb_build_object('id', r.id, 'state', r.state, 'opened_at', r.opened_at,
+        'n', (select count(*) from attempts where room_id = r.id)) order by r.id desc), '[]') from rooms r where r.exam_id = e.id),
     'class_ids', (select coalesce(jsonb_agg(class_id), '[]') from exam_classes where exam_id = e.id),
     'class_names', (select coalesce(jsonb_agg(c.name order by c.name), '[]') from exam_classes ec join classes c on c.id = ec.class_id where ec.exam_id = e.id),
     'questions', (select coalesce(jsonb_agg(jsonb_build_object('id', q.id, 'type', q.type, 'content', q.content, 'image', q.image,
@@ -1176,7 +1204,11 @@ begin
   if p_status = 'open' and not exists (select 1 from exam_questions where exam_id = e.id) then raise exception 'Đề chưa có câu hỏi nào.'; end if;
   if p_status = 'open' and e.closes_at <= now() then raise exception 'Thời điểm đóng đề đã qua. Hãy sửa lại thời gian trước khi mở.'; end if;
   update exams set status = p_status where id = e.id;
-  if p_status <> 'open' then perform sweep(e.id, true); end if; -- đóng đề = thu tất cả bài đang làm
+  if p_status <> 'open' then -- đóng đề = thu tất cả bài đang làm, kết thúc luôn phòng thi trực tiếp nếu có
+    perform sweep(e.id, true);
+    delete from rooms where exam_id = e.id and state = 'lobby';
+    update rooms set state = 'done' where exam_id = e.id and state = 'run';
+  end if;
   return '{}';
 end $$;
 
@@ -1264,6 +1296,93 @@ begin
 end $$;
 
 -- =====================================================================
+--  API: THI TRỰC TIẾP TRÊN LỚP
+-- =====================================================================
+create or replace function app.own_room(u app.users, p_room bigint) returns app.rooms
+language plpgsql stable set search_path = app, pg_temp as $$
+declare r app.rooms;
+begin
+  select rm.* into r from rooms rm join exams e on e.id = rm.exam_id where rm.id = p_room and (e.owner_id = u.id or u.role = 'admin');
+  if r.id is null then raise exception 'Không tìm thấy phòng thi. Có thể phòng đã được đóng.'; end if;
+  return r;
+end $$;
+
+-- Mở phòng chờ. Từ lúc này học sinh vào bằng mã hoặc QR sẽ chờ đến khi giáo viên bấm bắt đầu.
+create or replace function public.open_room(p_token text, p_exam bigint) returns jsonb
+language plpgsql security definer set search_path = app, extensions, pg_temp as $$
+declare u app.users := app.auth(p_token, 'admin','teacher'); e app.exams := app.own_exam(u, p_exam); r bigint;
+begin
+  perform 1 from exams where id = e.id for update; -- bấm hai lần cũng chỉ có một phòng
+  select id into r from rooms where exam_id = e.id and state <> 'done';
+  if r is not null then return jsonb_build_object('id', r); end if;
+  if not exists (select 1 from exam_questions where exam_id = e.id) then raise exception 'Đề chưa có câu hỏi nào.'; end if;
+  if e.opens_at > now() then raise exception 'Đề chưa đến giờ mở. Hãy sửa lại thời gian mở đề trước.'; end if;
+  if e.closes_at <= now() then raise exception 'Thời điểm đóng đề đã qua. Hãy sửa lại thời gian trước khi mở phòng.'; end if;
+  perform sweep(e.id);
+  if exists (select 1 from attempts where exam_id = e.id and submitted_at is null) then
+    raise exception 'Đang có học sinh làm đề này. Hãy đóng và thu bài, hoặc nhân bản đề rồi mở phòng ở bản mới.'; end if;
+  insert into rooms(exam_id, prev_status) values (e.id, e.status) returning id into r;
+  update exams set status = 'open' where id = e.id;
+  return jsonb_build_object('id', r);
+end $$;
+
+create or replace function public.start_room(p_token text, p_room bigint) returns jsonb
+language plpgsql security definer set search_path = app, extensions, pg_temp as $$
+declare u app.users := app.auth(p_token, 'admin','teacher'); r app.rooms := app.own_room(u, p_room);
+begin
+  if r.state = 'lobby' then
+    if not exists (select 1 from room_members where room_id = r.id) then raise exception 'Chưa có học sinh nào vào phòng.'; end if;
+    -- Cộng 5 giây để bù thời gian các máy nhận hiệu lệnh
+    update rooms set state = 'run', started_at = now(), ends_at = (select least(now() + make_interval(mins => e.duration_min, secs => 5), e.closes_at) from exams e where e.id = r.exam_id)
+     where id = r.id and state = 'lobby';
+  end if;
+  return '{}';
+end $$;
+
+-- Thu các bài còn lại rồi công bố. Đề mở riêng cho phòng thì đóng lại để không ai vào làm sau.
+create or replace function app.finish_room(p_room bigint) returns void
+language plpgsql set search_path = app, pg_temp as $$
+declare r app.rooms; x record;
+begin
+  update rooms set state = 'done' where id = p_room and state = 'run' returning * into r;
+  if r.id is null then return; end if;
+  for x in select id from attempts where room_id = r.id and submitted_at is null for update loop perform finalize(x.id); end loop;
+  if r.prev_status <> 'open' then update exams set status = 'closed' where id = r.exam_id; end if;
+end $$;
+
+-- Đang chờ: đóng phòng, trả đề về như cũ. Đang làm: thu bài và công bố kết quả.
+create or replace function public.end_room(p_token text, p_room bigint) returns jsonb
+language plpgsql security definer set search_path = app, extensions, pg_temp as $$
+declare u app.users := app.auth(p_token, 'admin','teacher'); r app.rooms := app.own_room(u, p_room);
+begin
+  if r.state = 'lobby' then
+    delete from rooms where id = r.id and state = 'lobby';
+    if found then update exams set status = r.prev_status where id = r.exam_id; end if;
+  else perform finish_room(r.id); end if;
+  return '{}';
+end $$;
+
+-- Màn hình của giáo viên: ai đã vào, ai đang làm, điểm các bài đã nộp
+create or replace function public.room_state(p_token text, p_room bigint) returns jsonb
+language plpgsql security definer set search_path = app, extensions, pg_temp as $$
+declare u app.users := app.auth(p_token, 'admin','teacher'); r app.rooms := app.own_room(u, p_room); e app.exams;
+begin
+  -- Hết giờ: chờ thêm vài giây cho các máy tự nộp rồi thu nốt
+  if r.state = 'run' and now() > r.ends_at + interval '7 seconds' then perform finish_room(r.id); r.state := 'done'; end if;
+  select * into e from exams where id = r.exam_id;
+  return jsonb_build_object('id', r.id, 'state', r.state, 'started_at', r.started_at, 'ends_at', r.ends_at, 'opened_at', r.opened_at, 'server_now', clock_timestamp(),
+    'exam', jsonb_build_object('id', e.id, 'title', e.title, 'code', e.code, 'duration_min', e.duration_min, 'subject', (select name from subjects where id = e.subject_id),
+      'questions', (select count(*) from exam_questions where exam_id = e.id)),
+    'members', (select coalesce(jsonb_agg(jsonb_build_object('id', us.id, 'name', us.full_name, 'class', c.name, 'online', m.seen_at > now() - interval '15 seconds',
+        'attempt', a.id, 'answered', (select count(*) from jsonb_object_keys(a.answers)), 'submitted_at', a.submitted_at, 'score', a.score, 'blur', a.blur_count, 'forced', a.forced) order by m.joined_at, us.id), '[]')
+      from room_members m join users us on us.id = m.student_id left join classes c on c.id = us.class_id
+      left join attempts a on a.room_id = r.id and a.student_id = m.student_id where m.room_id = r.id),
+    'absent', case when r.state = 'done' then '[]' else (select coalesce(jsonb_agg(us.full_name order by c.name, us.full_name), '[]')
+      from exam_classes ec join users us on us.class_id = ec.class_id and us.role = 'student' and us.is_active join classes c on c.id = ec.class_id
+      where ec.exam_id = e.id and not exists (select 1 from room_members where room_id = r.id and student_id = us.id)) end);
+end $$;
+
+-- =====================================================================
 --  API: HỌC SINH LÀM BÀI
 -- =====================================================================
 create or replace function app.exam_for(u app.users, p_code text) returns app.exams
@@ -1308,12 +1427,27 @@ begin
     'teacher', (select full_name from users where id = e.owner_id),
     'counts', (select jsonb_object_agg(type, n) from (select q.type, count(*) n from exam_questions eq join questions q on q.id = eq.question_id where eq.exam_id = e.id group by q.type) z),
     'used', (select count(*) from attempts where exam_id = e.id and student_id = u.id),
+    'room', (select jsonb_build_object('state', r.state, 'done', exists (select 1 from attempts where room_id = r.id and student_id = u.id and submitted_at is not null)) from rooms r where r.exam_id = e.id and r.state <> 'done'),
     'open_attempt', (select id from attempts where exam_id = e.id and student_id = u.id and submitted_at is null and deadline > now()));
+end $$;
+
+-- Học sinh vào phòng chờ và hỏi lại vài giây một lần xem đã bắt đầu chưa. state trống: đề không có phòng nào.
+create or replace function public.join_room(p_token text, p_code text) returns jsonb
+language plpgsql security definer set search_path = app, extensions, pg_temp as $$
+declare u app.users := app.auth(p_token, 'student'); e app.exams := app.exam_for(u, p_code); r app.rooms;
+begin
+  select * into r from rooms where exam_id = e.id and state <> 'done';
+  if r.id is null then return jsonb_build_object('state', null); end if;
+  if (select count(*) from attempts where exam_id = e.id and student_id = u.id and (submitted_at is not null or room_id is distinct from r.id)) >= e.max_attempts then
+    raise exception 'Em đã dùng hết số lượt làm bài.'; end if;
+  insert into room_members(room_id, student_id) values (r.id, u.id)
+    on conflict (room_id, student_id) do update set seen_at = now() where room_members.seen_at < now() - interval '6 seconds'; -- bớt ghi khi cả lớp cùng hỏi
+  return jsonb_build_object('state', r.state, 'count', (select count(*) from room_members where room_id = r.id));
 end $$;
 
 create or replace function public.start_attempt(p_token text, p_code text) returns jsonb
 language plpgsql security definer set search_path = app, extensions, pg_temp as $$
-declare u app.users := app.auth(p_token, 'student'); e app.exams := app.exam_for(u, p_code); a app.attempts; n int; lay jsonb;
+declare u app.users := app.auth(p_token, 'student'); e app.exams := app.exam_for(u, p_code); a app.attempts; n int; lay jsonb; r app.rooms;
 begin
   perform pg_advisory_xact_lock(hashtextextended(u.id::text || e.id::text, 0)); -- chống bấm "Bắt đầu" hai lần
   select * into a from attempts where exam_id = e.id and student_id = u.id and submitted_at is null;
@@ -1326,6 +1460,13 @@ begin
   if e.closes_at <= now() then raise exception 'Bài kiểm tra đã hết hạn làm.'; end if;
   select count(*) into n from attempts where exam_id = e.id and student_id = u.id;
   if n >= e.max_attempts then raise exception 'Em đã dùng hết số lượt làm bài.'; end if;
+  select * into r from rooms where exam_id = e.id and state <> 'done';
+  if r.id is not null then
+    if r.state = 'lobby' then raise exception 'Hãy chờ thầy cô bấm bắt đầu.'; end if;
+    if r.ends_at <= now() then raise exception 'Lượt thi trên lớp đã hết giờ.'; end if;
+    if exists (select 1 from attempts where room_id = r.id and student_id = u.id) then raise exception 'Em đã nộp bài trong lượt thi này.'; end if;
+    insert into room_members(room_id, student_id) values (r.id, u.id) on conflict do nothing;
+  end if;
 
   select jsonb_agg(jsonb_build_object('q', x.id, 'o', x.perm) order by x.part, x.k) into lay from (
     select q.id, array_position(array['mcq','tf','short'], q.type) part,
@@ -1334,8 +1475,8 @@ begin
          from generate_series(0, jsonb_array_length(q.options) - 1) i) perm
     from exam_questions eq join questions q on q.id = eq.question_id where eq.exam_id = e.id) x;
 
-  insert into attempts(exam_id, student_id, no, deadline, layout)
-  values (e.id, u.id, n + 1, least(now() + make_interval(mins => e.duration_min), e.closes_at), lay) returning * into a;
+  insert into attempts(exam_id, student_id, no, deadline, layout, room_id)
+  values (e.id, u.id, n + 1, least(now() + make_interval(mins => e.duration_min), e.closes_at, r.ends_at), lay, r.id) returning * into a;
   return attempt_payload(a.id);
 end $$;
 
@@ -1412,6 +1553,7 @@ declare f record;
     'question_pool','list_blueprints','save_blueprint','delete_blueprint','draw_questions',
     'save_class','delete_class','save_subject','delete_subject','dashboard','list_questions','save_questions','assign_questions','question_ids','share_questions','answer_share','delete_questions','delete_question','list_exams',
     'get_exam','save_exam','set_exam_status','delete_exam','duplicate_exam','exam_results','exam_stats','regrade_exam','delete_attempt','reopen_attempt',
+    'open_room','start_room','end_room','room_state','join_room',
     'student_home','exam_info','start_attempt','get_attempt','save_answers','submit_attempt','get_review'];
 begin
   execute 'revoke all on schema app from anon, authenticated';

@@ -17,6 +17,7 @@ const BlueprintEditor = lazy(() => import('./pages/Blueprints').then((m) => ({ d
 const Exams = lazy(() => import('./pages/Exams'))
 const ExamEditor = lazy(() => import('./pages/ExamEditor'))
 const ExamDetail = lazy(() => import('./pages/ExamDetail'))
+const Live = lazy(() => import('./pages/Live'))
 const Users = lazy(() => import('./pages/Users'))
 const Classes = lazy(() => import('./pages/Classes'))
 
@@ -67,7 +68,7 @@ export default function App() {
                 <Route path="/thi/:code" element={<ExamIntro />} />
                 <Route path="/ket-qua/:id" element={<Result />} />
               </Route>
-            </> : <Route element={<StaffShell />}>
+            </> : <><Route path="/truc-tiep/:id" element={<Suspense fallback={<main className="center"><Loading /></main>}><Live /></Suspense>} /><Route element={<StaffShell />}>
               <Route index element={<Dashboard />} />
               <Route path="/cau-hoi" element={<Questions />} />
               <Route path="/chu-de" element={<Topics />} />
@@ -82,7 +83,7 @@ export default function App() {
               <Route path="/tai-khoan" element={<Users />} />
               {user?.role === 'admin' && <Route path="/lop-mon" element={<Classes />} />}
               <Route path="/thi/:code" element={<Empty title="Trang làm bài dành cho học sinh">Hãy đăng nhập bằng tài khoản học sinh để vào làm bài.</Empty>} />
-            </Route>}
+            </Route></>}
             <Route path="*" element={<Navigate to="/" replace />} />
           </Route>
         </Routes>

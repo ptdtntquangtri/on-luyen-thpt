@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import QRCode from 'qrcode'
-import { Copy, Download, Maximize, Pencil, Printer, RefreshCw, Trash2 } from 'lucide-react'
+import { Copy, Download, Maximize, Pencil, Printer, RefreshCw, Trash2, Trophy } from 'lucide-react'
 import { rpc } from '../lib/api'
 import { clock, examLink, fmtScore, fmtTime, LEVELS, saveExcel, SHOW, STATUS, TYPES } from '../lib/util'
 import { ask, Empty, Failed, Loading, PageHead, toast, toastError, useBusy, useLoad } from '../components/ui'
 import { MathText, Paper } from '../components/question'
 import { asKey } from './Questions'
+import { unlock } from '../lib/sound'
 
 const TABS = [['phat', 'Phát đề'], ['diem', 'Theo dõi và điểm'], ['phan-tich', 'Phân tích'], ['de', 'Nội dung đề']] as const
 
@@ -36,11 +37,25 @@ export default function ExamDetail() {
           : <button className="btn primary" disabled={busy} onClick={() => status('open')}>{e.status === 'draft' ? 'Mở đề' : 'Mở lại'}</button>}
       </PageHead>
       <div className="tabs" role="tablist">{TABS.map(([k, l]) => <button key={k} role="tab" aria-selected={tab === k} onClick={() => go(k)}>{l}</button>)}</div>
-      {tab === 'phat' && <Share e={e} />}
+      {tab === 'phat' && <><LiveCard e={e} /><Share e={e} /></>}
       {tab === 'diem' && <Results id={e.id} />}
       {tab === 'phan-tich' && <Stats id={e.id} />}
       {tab === 'de' && (e.questions.length ? <div className="narrow"><Paper questions={e.questions.map(asKey)} answers={{}} review /></div> : <Empty title="Đề chưa có câu hỏi" />)}
     </>
+  )
+}
+
+/** Mở phòng thi trực tiếp, xem lại kết quả các lượt trước */
+function LiveCard({ e }: { e: any }) {
+  const nav = useNavigate(), [busy, run] = useBusy(), cur = e.rooms.find((r: any) => r.state !== 'done'), old = e.rooms.filter((r: any) => r.state === 'done' && r.n > 0)
+  const open = () => { unlock(); run(async () => nav(`/truc-tiep/${cur ? cur.id : (await rpc('open_room', { p_exam: e.id })).id}`)) }
+  return (
+    <section className="live-card no-print">
+      <Trophy size={34} />
+      <div><h2>Thi trực tiếp trên lớp</h2><p>Học sinh quét mã vào phòng chờ, thầy/cô bấm bắt đầu cho cả lớp làm cùng lúc. Điểm hiện ngay trên màn hình, cuối giờ vinh danh nhất, nhì, ba.</p>
+        {old.length > 0 && <p className="live-old">Xem lại: {old.slice(0, 5).map((r: any) => <Link key={r.id} to={`/truc-tiep/${r.id}`}>{fmtTime(r.opened_at)} ({r.n} em)</Link>)}</p>}</div>
+      <button className="btn primary" disabled={busy || !e.questions.length} onClick={open}>{cur ? 'Vào phòng đang mở' : 'Mở phòng thi'}</button>
+    </section>
   )
 }
 
