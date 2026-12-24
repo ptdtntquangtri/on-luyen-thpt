@@ -5,7 +5,7 @@ Web ôn tập và kiểm tra trực tuyến cho học sinh THPT, theo ba dạng 
 | Vai trò | Làm được gì |
 |---|---|
 | Quản trị | Tài khoản (thêm, khóa, nhập Excel), lớp, môn; xem mọi đề và câu hỏi |
-| Giáo viên | Ngân hàng câu hỏi, tạo đề, phát mã/QR, theo dõi trực tiếp, bảng điểm Excel, phân tích câu, đặt lại mật khẩu học sinh |
+| Giáo viên | Ngân hàng câu hỏi, ma trận đề và bốc đề ngẫu nhiên, tạo đề, phát mã/QR, theo dõi trực tiếp, bảng điểm Excel, phân tích câu, đặt lại mật khẩu học sinh |
 | Học sinh | Đăng nhập, nhập mã hoặc quét QR, làm bài, xem điểm và lời giải |
 
 ## 1. Chạy thử trên máy (không cần đăng ký gì)
@@ -63,7 +63,7 @@ Nếu `supabase/schema.sql` thay đổi, hãy chạy lại toàn bộ file này 
 
 1. Quản trị: **Tài khoản > Nhập từ Excel**. Tải danh sách mật khẩu về ngay, vì sau đó không xem lại được.
 2. Giáo viên: mục **Chủ đề**, chọn môn và khối, dán danh sách chủ đề (mỗi dòng một chủ đề) hoặc bấm **Nhập từ Excel** để đưa lên chủ đề của nhiều môn, nhiều khối cùng lúc. Sau đó vào **Ngân hàng câu hỏi > Nhập từ Word, Excel**, chọn tệp, kiểm tra phần nhận dạng rồi nhập. Trong cửa sổ nhập có tệp mẫu để tải.
-3. **Đề thi > Tạo đề thi**: chọn câu, lớp, thời gian, rồi **Mở đề**.
+3. **Đề thi > Tạo đề thi**: chọn câu, lớp, thời gian, rồi **Mở đề**. Hoặc vào **Ma trận đề**, đặt số câu theo chủ đề, bài học, dạng câu và mức độ rồi bấm **Bốc đề**; một ma trận bốc được nhiều đề.
 4. Tab **Phát đề > Trình chiếu** để học sinh quét QR.
 5. Tab **Theo dõi và điểm** cập nhật mỗi 10 giây. Hết giờ hệ thống tự thu; bấm **Đóng và thu bài** để thu sớm.
 
@@ -81,6 +81,7 @@ Câu Đúng/Sai chấm theo thang của Bộ GD&ĐT: đúng 1, 2, 3, 4 ý đư�
 - Chống gian lận: trộn đề, mỗi học sinh một thiết bị, bắt buộc toàn màn hình, che đề và đếm khi chuyển tab hoặc ứng dụng, tự thu bài khi rời màn hình quá số lần giáo viên đặt, chặn sao chép và in. Trình duyệt không cho trang web khóa máy: iPhone, iPad không bắt buộc được toàn màn hình, và không phát hiện được điện thoại thứ hai hay tài liệu giấy. Vẫn cần giám thị.
 - Nhập từ Word (.docx) đọc được chữ, hình, công thức Equation, MathType và Equation 3.0, đáp án gạch chân hoặc tô đỏ. Không đọc được hình vẽ bằng Shapes, công thức hóa học vẽ bằng ChemDraw và tệp .doc cũ; hệ thống sẽ báo những câu này. Mỗi câu lưu một hình, nhiều hình được ghép làm một.
 - Nhập từ Excel (.xlsx) không đọc hình ảnh.
+- Ma trận đề: mỗi câu có một mức độ, kể cả câu Đúng/Sai (mức độ không tính riêng cho từng ý). Chưa có câu tự luận.
 
 ## Cấu trúc mã nguồn
 

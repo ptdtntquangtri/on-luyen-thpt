@@ -128,6 +128,68 @@ await test('nâng cấp từ bản cũ: chủ đề gõ tay chuyển thành danh
   assert.ok(rows[0].topic_id); assert.equal(rows[0].topic_id, rows[1].topic_id); assert.equal(rows[0].topic, '')
 })
 
+console.log('Bài học và ma trận đề')
+await test('bài học nằm trong chủ đề; sai chủ đề bị từ chối; xóa bài không mất câu', async () => {
+  const add = (rows, t = gv) => rpc('add_lessons', { p_token: t, p_subject: subject_id, p_grade: 10, p_rows: rows })
+  const r = await add([{ topic: 'Menh de', lesson: 'Bai 1' }, { topic: 'menh de', lesson: ' bai  1' }, { topic: 'Menh de', lesson: 'Bai 2' }, { topic: 'Ham so 10', lesson: 'Bai 1' }, { topic: 'Rong', lesson: '' }])
+  assert.deepEqual([r.topics, r.lessons], [3, 3]); assert.equal(r.ids[0], r.ids[1])
+  await assert.rejects(add([{ topic: 'x' }], s1), (e) => e.code === 'PT403')
+  const c = await rpc('catalog', { p_token: gv }), t = c.topics.find((x) => x.name === 'Menh de'), l = c.lessons.find((x) => x.topic_id === t.id), other = c.lessons.find((x) => x.topic_id !== t.id)
+  const q = { ...Q[0], grade: 10, topic_id: t.id }
+  await fails(rpc('save_questions', { p_token: gv, p_rows: [{ ...q, lesson_id: other.id }] }), /không thuộc chủ đề/)
+  const { ids: [a, b] } = await rpc('save_questions', { p_token: gv, p_rows: [{ ...q, lesson_id: l.id }, { ...Q[1], grade: 10, topic: 'Menh de', lesson_name: 'BAI 1' }] })
+  assert.deepEqual((await rpc('list_questions', { p_token: gv, p_filter: { lesson_id: l.id } })).rows.map((x) => x.id), [b, a])
+  await fails(rpc('delete_lesson', { p_token: gv2, p_id: l.id }), /người khác tạo/)
+  await rpc('delete_lesson', { p_token: gv, p_id: l.id })
+  const left = (await rpc('list_questions', { p_token: gv, p_filter: { topic_id: t.id } })).rows; assert.equal(left.length, 2); assert.equal(left[0].lesson_id, null)
+  for (const id of [a, b]) await rpc('delete_question', { p_token: gv, p_id: id })
+})
+// Ngân hàng khối 10: bài A có 3 câu Biết, bài B có 2, 1 câu chưa xếp bài; thêm 1 câu nhập trùng và 1 câu Đúng/Sai mức Hiểu
+const bank = { subject_id, grade: 10, topic: 'Ma tran' }, mk1 = (content, lesson_name, x = {}) => ({ ...Q[0], ...bank, content, lesson_name, ...x })
+const bk = (await rpc('save_questions', { p_token: gv, p_rows: [mk1('a1', 'A'), mk1('a2', 'A'), mk1('a3', 'A'), mk1('b1', 'B'), mk1('b2', 'B'), mk1('c1', ''), mk1('a1', 'A'), { ...Q[2], ...bank, lesson_name: 'B', level: 2 }] })).ids
+const bcat = await rpc('catalog', { p_token: gv }), T = bcat.topics.find((x) => x.name === 'Ma tran').id, [LA, LB] = ['A', 'B'].map((n) => bcat.lessons.find((x) => x.topic_id === T && x.name === n).id)
+const row = (lesson_id, mcq, tf = [0, 0, 0]) => ({ topic_id: T, lesson_id, goal: 'yc', n: { mcq, tf, short: [0, 0, 0] } })
+const draw = (items, x = {}) => rpc('draw_questions', { p_token: gv, p_subject: subject_id, p_grade: 10, p_items: items, ...x })
+await test('đếm câu trong ngân hàng: câu nhập trùng tính một lần', async () => {
+  const p = await rpc('question_pool', { p_token: gv, p_subject: subject_id, p_grade: 10 }), n = (l, t, v) => p.find((x) => x.topic_id === T && x.lesson_id === l && x.type === t && x.level === v)?.n
+  assert.deepEqual([n(LA, 'mcq', 1), n(LB, 'mcq', 1), n(null, 'mcq', 1), n(LB, 'tf', 2)], [3, 2, 1, 1])
+  assert.equal((await rpc('question_pool', { p_token: gv2, p_subject: subject_id, p_grade: 10 })).length, 0)
+})
+await test('bốc đúng bài, dạng, mức độ; đủ câu thì luôn bốc đủ, không trùng', async () => {
+  // Cả chủ đề cần 3, bài A cần 3: vừa khít 6 câu, nên dòng cả chủ đề không được lấy tranh câu của bài A
+  for (let i = 0; i < 25; i++) {
+    const r = await draw([row(null, [3, 0, 0]), row(LA, [2, 0, 0], [0, 0, 0]), row(LA, [1, 0, 0]), row(LB, [0, 0, 0], [0, 1, 0])])
+    assert.equal(r.need, 7); assert.equal(r.questions.length, 7)
+    assert.equal(new Set(r.questions.map((q) => q.content)).size, 7); assert.equal(r.questions.at(-1).type, 'tf'); assert.equal(r.questions.filter((q) => q.lesson_id === LA).length, 3)
+  }
+})
+await test('thiếu câu: trả về số bốc được; ma trận sai bị từ chối', async () => {
+  const r = await draw([row(LB, [5, 1, 0])]); assert.deepEqual([r.need, r.questions.length], [6, 2])
+  await fails(draw([row(LB, [0, 0, 0])]), /chưa đặt số câu/); await fails(draw([]), /chưa có dòng/); await fails(draw([row(999999, [1, 0, 0])]), /Dòng 1: bài học/)
+  await fails(draw([row(LB, [-1, 0, 0])]), /không hợp lệ/); await fails(draw([row(LB, [99, 99, 99])]), /tối đa là 200/); await fails(draw([{ ...row(null, [1, 0, 0]), topic_id: null }]), /chưa chọn chủ đề/)
+  await assert.rejects(draw([row(LB, [1, 0, 0])], { p_token: s1 }), (e) => e.code === 'PT403')
+})
+await test('đổi câu: không lấy câu đang có hoặc bản trùng; ưu tiên câu chưa dùng', async () => {
+  assert.deepEqual((await draw([row(LA, [1, 0, 0])], { p_exclude: [bk[0], bk[1]] })).questions.map((q) => q.content), ['a3'])
+  assert.deepEqual((await draw([row(LA, [1, 0, 0])], { p_exclude: [bk[6], bk[1], bk[2]] })).questions, [])
+  await rpc('save_exam', { p_token: gv, p_data: { title: 'dùng', subject_id, grade: 10, question_ids: [bk[0], bk[1]] } })
+  for (let i = 0; i < 8; i++) assert.equal((await draw([row(LA, [1, 0, 0])])).questions[0].content, 'a3')
+})
+await test('lưu ma trận: đúng quyền, dùng chung được, gộp chủ đề thì ma trận đi theo', async () => {
+  const d = { name: 'Giữa kì', subject_id, grade: 10, duration_min: 45, pts_mcq: 0.5, items: [row(LA, [1, 0, 0]), row(null, [0, 1, 0])] }, list = (t) => rpc('list_blueprints', { p_token: t })
+  const { id } = await rpc('save_blueprint', { p_token: gv, p_data: d }); assert.equal((await list(gv2)).length, 0)
+  await fails(rpc('save_blueprint', { p_token: gv, p_data: { ...d, name: ' ' } }), /tên ma trận/); await fails(rpc('save_blueprint', { p_token: gv, p_data: { ...d, grade: 11 } }), /Dòng 1/)
+  await rpc('save_blueprint', { p_token: gv, p_data: { ...d, id, shared: true } })
+  const [s] = await list(gv2); assert.equal(s.mine, false); assert.equal(s.owner_id, undefined); assert.deepEqual([s.duration_min, Number(s.pts_mcq), s.items[0].goal], [45, 0.5, 'yc'])
+  await fails(rpc('save_blueprint', { p_token: gv2, p_data: { ...d, id } }), /của mình/); await fails(rpc('delete_blueprint', { p_token: gv2, p_id: id }), /của mình/)
+  await rpc('add_lessons', { p_token: gv, p_subject: subject_id, p_grade: 10, p_rows: [{ topic: 'Nhan', lesson: 'a' }] })
+  let c = await rpc('catalog', { p_token: gv }); const N = c.topics.find((x) => x.name === 'Nhan').id, na = c.lessons.find((x) => x.topic_id === N).id
+  await rpc('delete_topic', { p_token: gv, p_id: T, p_move_to: N }); c = await rpc('catalog', { p_token: gv })
+  assert.deepEqual(c.lessons.filter((x) => x.topic_id === N).map((x) => [x.name, x.questions]), [['B', 3], ['a', 4]])
+  assert.deepEqual((await list(gv))[0].items.map((x) => [x.topic_id, x.lesson_id]), [[N, na], [N, null]])
+  await rpc('delete_blueprint', { p_token: gv, p_id: id }); assert.equal((await list(gv)).length, 0)
+})
+
 console.log('Làm bài và chấm điểm')
 const a1 = await rpc('start_attempt', { p_token: s1, p_code: ex.code.toLowerCase() })
 await test('đề gửi cho học sinh không chứa đáp án', () => {

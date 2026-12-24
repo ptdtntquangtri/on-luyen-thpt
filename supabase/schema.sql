@@ -148,6 +148,37 @@ alter table app.topics enable row level security;
 alter table app.questions add column if not exists topic_id bigint references app.topics(id);
 create index if not exists questions_topic_idx on app.questions(topic_id);
 
+-- Bài học trong từng chủ đề. Câu hỏi có thể chỉ xếp chủ đề mà chưa xếp bài.
+create table if not exists app.lessons (
+  id         bigint generated always as identity primary key,
+  topic_id   bigint not null references app.topics(id) on delete cascade,
+  name       text not null check (length(name) between 1 and 150),
+  owner_id   uuid references app.users(id) on delete set null,
+  created_at timestamptz not null default now()
+);
+create unique index if not exists lessons_name_idx on app.lessons(topic_id, lower(name));
+alter table app.lessons enable row level security;
+alter table app.questions add column if not exists lesson_id bigint references app.lessons(id) on delete set null;
+create index if not exists questions_lesson_idx on app.questions(lesson_id);
+
+-- Ma trận đề. items = [{topic_id, lesson_id (null: cả chủ đề), goal: yêu cầu cần đạt, n: {mcq|tf|short: [Biết, Hiểu, Vận dụng]}}]
+create table if not exists app.blueprints (
+  id           bigint generated always as identity primary key,
+  owner_id     uuid not null references app.users(id) on delete cascade,
+  name         text not null check (length(name) between 1 and 200),
+  subject_id   bigint not null references app.subjects(id) on delete cascade,
+  grade        int not null,
+  duration_min int not null default 50 check (duration_min between 1 and 300),
+  pts_mcq      numeric not null default 0.25 check (pts_mcq > 0),
+  pts_tf       numeric not null default 1    check (pts_tf > 0),
+  pts_short    numeric not null default 0.5  check (pts_short > 0),
+  items        jsonb not null default '[]',
+  shared       boolean not null default false,
+  updated_at   timestamptz not null default now()
+);
+create index if not exists blueprints_owner_idx on app.blueprints(owner_id);
+alter table app.blueprints enable row level security;
+
 -- Nâng cấp từ bản cũ: chủ đề gõ tay ở từng câu được chuyển thành danh mục chủ đề
 insert into app.topics(subject_id, grade, name)
   select subject_id, grade, min(left(trim(topic), 150)) from app.questions
@@ -372,13 +403,28 @@ begin
   return r;
 end $$;
 
+create or replace function app.lesson_name(p_id bigint) returns text language sql stable set search_path = app, pg_temp as
+$$ select coalesce((select name from lessons where id = p_id), '') $$;
+
+-- Tìm bài học theo tên trong chủ đề, chưa có thì tạo
+create or replace function app.lesson_for(u app.users, p_topic bigint, p_name text) returns bigint
+language plpgsql set search_path = app, pg_temp as $$
+declare n text := clean_name(p_name); r bigint;
+begin
+  if n = '' or p_topic is null then return null; end if;
+  if length(n) > 150 then raise exception 'Tên bài học dài quá 150 ký tự.'; end if;
+  insert into lessons(topic_id, name, owner_id) values (p_topic, n, u.id) on conflict do nothing;
+  select id into r from lessons where topic_id = p_topic and lower(name) = lower(n);
+  return r;
+end $$;
+
 -- Kiểm tra và lưu một câu hỏi
 create or replace function app.put_question(u app.users, d jsonb) returns bigint
 language plpgsql set search_path = app, pg_temp as $$
 declare
   v_id bigint := (d->>'id')::bigint; old app.questions; t text := d->>'type';
   o jsonb := coalesce(d->'options', '[]'); ans jsonb := d->'answer'; n int;
-  g int := coalesce((d->>'grade')::int, 12); sid bigint := (d->>'subject_id')::bigint; tid bigint := (d->>'topic_id')::bigint;
+  g int := coalesce((d->>'grade')::int, 12); sid bigint := (d->>'subject_id')::bigint; tid bigint := (d->>'topic_id')::bigint; lid bigint := (d->>'lesson_id')::bigint;
 begin
   if coalesce(trim(d->>'content'), '') = '' then raise exception 'Chưa nhập nội dung câu hỏi.'; end if;
   if t is null or t not in ('mcq','tf','short') then raise exception 'Dạng câu hỏi không hợp lệ.'; end if;
@@ -413,10 +459,14 @@ begin
   elsif not exists (select 1 from topics where id = tid and subject_id = sid and grade = g) then
     raise exception 'Chủ đề không thuộc môn và khối đã chọn.';
   end if;
+  if lid is null then lid := lesson_for(u, tid, d->>'lesson_name');
+  elsif not exists (select 1 from lessons where id = lid and topic_id = tid) then
+    raise exception 'Bài học không thuộc chủ đề đã chọn.';
+  end if;
 
   if v_id is null then
-    insert into questions(owner_id, subject_id, grade, topic_id, level, type, content, image, options, answer, explanation, shared)
-    values (u.id, sid, g, tid,
+    insert into questions(owner_id, subject_id, grade, topic_id, lesson_id, level, type, content, image, options, answer, explanation, shared)
+    values (u.id, sid, g, tid, lid,
             coalesce((d->>'level')::int, 1), t, trim(d->>'content'), nullif(d->>'image',''), o, ans,
             trim(coalesce(d->>'explanation','')), coalesce((d->>'shared')::boolean, false))
     returning id into v_id;
@@ -427,7 +477,7 @@ begin
        and exists (select 1 from exam_questions eq join attempts a on a.exam_id = eq.exam_id where eq.question_id = v_id) then
       raise exception 'Câu hỏi đã có học sinh làm: không đổi được dạng câu hoặc số phương án (vẫn sửa được nội dung và đáp án).';
     end if;
-    update questions set subject_id = sid, grade = g, topic_id = tid, level = coalesce((d->>'level')::int, 1), type = t,
+    update questions set subject_id = sid, grade = g, topic_id = tid, lesson_id = lid, level = coalesce((d->>'level')::int, 1), type = t,
       content = trim(d->>'content'), image = nullif(d->>'image',''), options = o, answer = ans,
       explanation = trim(coalesce(d->>'explanation','')), shared = coalesce((d->>'shared')::boolean, false)
     where id = v_id;
@@ -597,7 +647,10 @@ begin
     'subjects', (select coalesce(jsonb_agg(jsonb_build_object('id', id, 'name', name) order by id), '[]') from subjects),
     'topics', (select coalesce(jsonb_agg(jsonb_build_object('id', t.id, 'subject_id', t.subject_id, 'grade', t.grade, 'name', t.name,
         'questions', (select count(*) from questions where topic_id = t.id and not archived),
-        'mine', u.role = 'admin' or t.owner_id = u.id) order by t.id), '[]') from topics t));
+        'mine', u.role = 'admin' or t.owner_id = u.id) order by t.id), '[]') from topics t),
+    'lessons', (select coalesce(jsonb_agg(jsonb_build_object('id', l.id, 'topic_id', l.topic_id, 'name', l.name,
+        'questions', (select count(*) from questions where lesson_id = l.id and not archived),
+        'mine', u.role = 'admin' or l.owner_id = u.id or t.owner_id = u.id) order by l.id), '[]') from lessons l join topics t on t.id = l.topic_id));
 end $$;
 
 -- ------------------------------------------------------------ CHỦ ĐỀ
@@ -642,7 +695,7 @@ end $$;
 -- Xóa chủ đề; nếu còn câu hỏi thì phải chuyển sang chủ đề khác cùng môn, cùng khối (cũng là cách gộp hai chủ đề)
 create or replace function public.delete_topic(p_token text, p_id bigint, p_move_to bigint default null) returns jsonb
 language plpgsql security definer set search_path = app, extensions, pg_temp as $$
-declare u app.users := app.auth(p_token, 'admin','teacher'); t app.topics := app.own_topic(u, p_id);
+declare u app.users := app.auth(p_token, 'admin','teacher'); t app.topics := app.own_topic(u, p_id); l app.lessons; same bigint;
 begin
   if exists (select 1 from questions where topic_id = t.id) then
     if p_move_to is null then raise exception 'Chủ đề còn câu hỏi. Hãy chọn chủ đề để chuyển các câu này sang.'; end if;
@@ -650,9 +703,70 @@ begin
       raise exception 'Chủ đề có câu hỏi của giáo viên khác. Hãy nhờ quản trị viên xóa.'; end if;
     if p_move_to = t.id or not exists (select 1 from topics where id = p_move_to and subject_id = t.subject_id and grade = t.grade) then
       raise exception 'Chủ đề nhận câu hỏi phải cùng môn và cùng khối.'; end if;
+    -- Bài học đi theo câu hỏi; bài trùng tên ở chủ đề nhận thì gộp làm một
+    for l in select * from lessons where topic_id = t.id loop
+      select id into same from lessons where topic_id = p_move_to and lower(name) = lower(l.name);
+      if same is null then update lessons set topic_id = p_move_to where id = l.id;
+      else
+        update questions set lesson_id = same where lesson_id = l.id;
+        update blueprints b set items = (select jsonb_agg(case when x->'lesson_id' = to_jsonb(l.id) then x || jsonb_build_object('lesson_id', same) else x end order by o)
+          from jsonb_array_elements(b.items) with ordinality e(x, o)) where b.items @> jsonb_build_array(jsonb_build_object('lesson_id', l.id));
+      end if;
+    end loop;
     update questions set topic_id = p_move_to where topic_id = t.id;
+    update blueprints b set items = (select jsonb_agg(case when x->'topic_id' = to_jsonb(t.id) then x || jsonb_build_object('topic_id', p_move_to) else x end order by o)
+      from jsonb_array_elements(b.items) with ordinality e(x, o)) where b.items @> jsonb_build_array(jsonb_build_object('topic_id', t.id));
   end if;
   delete from topics where id = t.id;
+  return '{}';
+end $$;
+
+-- Thêm nhiều chủ đề kèm bài học: p_rows = [{topic, lesson}], lesson để trống thì chỉ thêm chủ đề
+create or replace function public.add_lessons(p_token text, p_subject bigint, p_grade int, p_rows jsonb) returns jsonb
+language plpgsql security definer set search_path = app, extensions, pg_temp as $$
+declare u app.users := app.auth(p_token, 'admin','teacher'); x jsonb; ids jsonb := '[]'; t bigint; r bigint;
+  t0 bigint := (select count(*) from app.topics); l0 bigint := (select count(*) from app.lessons);
+begin
+  if not exists (select 1 from subjects where id = p_subject) then raise exception 'Chưa chọn môn học.'; end if;
+  if jsonb_array_length(p_rows) > 100 then raise exception 'Mỗi lần thêm tối đa 100 dòng.'; end if;
+  for x in select * from jsonb_array_elements(p_rows) loop
+    t := topic_for(u, p_subject, p_grade, x->>'topic');
+    if t is null then raise exception 'Chưa có tên chủ đề.'; end if;
+    r := lesson_for(u, t, x->>'lesson');
+    if r is not null then ids := ids || to_jsonb(r); end if;
+  end loop;
+  return jsonb_build_object('ids', ids, 'topics', (select count(*) from topics) - t0, 'lessons', (select count(*) from lessons) - l0);
+end $$;
+
+-- Sửa, xóa được bài học mình tạo hoặc nằm trong chủ đề của mình
+create or replace function app.own_lesson(u app.users, p_id bigint) returns app.lessons
+language plpgsql stable set search_path = app, pg_temp as $$
+declare l app.lessons;
+begin
+  select * into l from lessons where id = p_id;
+  if l.id is null then raise exception 'Không tìm thấy bài học.'; end if;
+  if u.role <> 'admin' and l.owner_id is distinct from u.id and not exists (select 1 from topics where id = l.topic_id and owner_id = u.id) then
+    raise exception 'Bài học này do người khác tạo. Hãy nhờ quản trị viên sửa.'; end if;
+  return l;
+end $$;
+
+create or replace function public.rename_lesson(p_token text, p_id bigint, p_name text) returns jsonb
+language plpgsql security definer set search_path = app, extensions, pg_temp as $$
+declare u app.users := app.auth(p_token, 'admin','teacher'); l app.lessons := app.own_lesson(u, p_id); n text := app.clean_name(p_name);
+begin
+  if length(n) not between 1 and 150 then raise exception 'Tên bài học cần từ 1 đến 150 ký tự.'; end if;
+  if exists (select 1 from lessons where topic_id = l.topic_id and lower(name) = lower(n) and id <> l.id) then
+    raise exception 'Chủ đề này đã có bài cùng tên.'; end if;
+  update lessons set name = n where id = l.id;
+  return '{}';
+end $$;
+
+-- Xóa bài học: câu hỏi vẫn còn trong chủ đề, chỉ trở về trạng thái chưa xếp bài
+create or replace function public.delete_lesson(p_token text, p_id bigint) returns jsonb
+language plpgsql security definer set search_path = app, extensions, pg_temp as $$
+declare u app.users := app.auth(p_token, 'admin','teacher'); l app.lessons := app.own_lesson(u, p_id);
+begin
+  delete from lessons where id = l.id;
   return '{}';
 end $$;
 
@@ -731,14 +845,15 @@ begin
         and (p_filter->>'subject_id' is null or q.subject_id = (p_filter->>'subject_id')::bigint)
         and (p_filter->>'grade' is null or q.grade = (p_filter->>'grade')::int)
         and (p_filter->>'topic_id' is null or q.topic_id = (p_filter->>'topic_id')::bigint)
+        and (p_filter->>'lesson_id' is null or q.lesson_id = (p_filter->>'lesson_id')::bigint)
         and (p_filter->>'type' is null or q.type = p_filter->>'type')
         and (p_filter->>'level' is null or q.level = (p_filter->>'level')::int)
         and (not coalesce((p_filter->>'mine')::boolean, false) or q.owner_id = u.id)
-        and (lower(q.content) like s or lower(topic_name(q.topic_id)) like s)),
+        and (lower(q.content) like s or lower(topic_name(q.topic_id)) like s or lower(lesson_name(q.lesson_id)) like s)),
     pg as (select f.* from f order by id desc limit 30 offset greatest(p_page,0) * 30)
     select jsonb_build_object('total', (select count(*) from f), 'rows', coalesce((
       select jsonb_agg(jsonb_build_object('id', p.id, 'subject_id', p.subject_id, 'subject', sb.name, 'grade', p.grade,
-        'topic_id', p.topic_id, 'topic', topic_name(p.topic_id), 'level', p.level, 'type', p.type, 'content', p.content, 'image', p.image, 'options', p.options,
+        'topic_id', p.topic_id, 'topic', topic_name(p.topic_id), 'lesson_id', p.lesson_id, 'lesson', lesson_name(p.lesson_id), 'level', p.level, 'type', p.type, 'content', p.content, 'image', p.image, 'options', p.options,
         'answer', p.answer, 'explanation', p.explanation, 'shared', p.shared, 'owner', o.full_name,
         'mine', p.owner_id = u.id or u.role = 'admin',
         'used', (select count(*) from exam_questions where question_id = p.id)) order by p.id desc)
@@ -774,6 +889,116 @@ begin
 end $$;
 
 -- =====================================================================
+--  API: MA TRẬN ĐỀ
+-- =====================================================================
+-- Số câu cần ở từng ô của ma trận (các dòng trùng chủ đề, bài được cộng lại)
+create or replace function app.blueprint_need(p_items jsonb) returns table (topic_id bigint, lesson_id bigint, type text, level int, need int)
+language sql immutable as $$
+  select (x->>'topic_id')::bigint, (x->>'lesson_id')::bigint, k.key, c.o::int, sum(c.v::int)::int
+    from jsonb_array_elements(p_items) x, jsonb_each(x->'n') k, jsonb_array_elements_text(k.value) with ordinality c(v, o)
+   where c.v::int > 0 group by 1, 2, 3, 4 $$;
+
+create or replace function app.check_items(p_subject bigint, p_grade int, p_items jsonb) returns void
+language plpgsql stable set search_path = app, pg_temp as $$
+declare r record; total int;
+begin
+  if jsonb_typeof(p_items) is distinct from 'array' or jsonb_array_length(p_items) = 0 then raise exception 'Ma trận chưa có dòng nào.'; end if;
+  if jsonb_array_length(p_items) > 100 then raise exception 'Ma trận tối đa 100 dòng.'; end if;
+  for r in select x, o from jsonb_array_elements(p_items) with ordinality e(x, o) loop
+    if r.x->>'topic_id' is null then raise exception 'Dòng %: chưa chọn chủ đề.', r.o; end if;
+    if not exists (select 1 from topics where id = (r.x->>'topic_id')::bigint and subject_id = p_subject and grade = p_grade) then
+      raise exception 'Dòng %: chủ đề đã bị xóa hoặc không thuộc môn, khối của ma trận.', r.o; end if;
+    if r.x->>'lesson_id' is not null and not exists (select 1 from lessons where id = (r.x->>'lesson_id')::bigint and topic_id = (r.x->>'topic_id')::bigint) then
+      raise exception 'Dòng %: bài học đã bị xóa hoặc không thuộc chủ đề.', r.o; end if;
+    if length(r.x->>'goal') > 3000 then raise exception 'Dòng %: yêu cầu cần đạt quá dài.', r.o; end if;
+    if jsonb_typeof(r.x->'n') is distinct from 'object' or exists (select 1 from jsonb_each(r.x->'n') k
+        where k.key not in ('mcq','tf','short') or jsonb_typeof(k.value) <> 'array' or k.value::text !~ '^\[\d{1,2}, \d{1,2}, \d{1,2}\]$') then
+      raise exception 'Dòng %: số câu không hợp lệ.', r.o; end if;
+  end loop;
+  select coalesce(sum(need), 0) into total from blueprint_need(p_items);
+  if total > 200 then raise exception 'Ma trận có % câu, tối đa là 200 câu.', total; end if;
+end $$;
+
+-- Các câu được phép bốc. Câu bị nhập trùng (giống hệt nhau) chỉ tính một lần để đề không có hai câu như nhau;
+-- p_exclude: bỏ các câu này và mọi bản trùng của chúng. So độ dài hình thay vì nội dung hình để khỏi đọc dữ liệu lớn.
+create or replace function app.pool(u app.users, p_subject bigint, p_grade int, p_exclude bigint[] default '{}')
+returns table (id bigint, topic_id bigint, lesson_id bigint, type text, level int, used bigint)
+language sql stable set search_path = app, pg_temp as $$
+  select z.*, (select count(*) from exam_questions eq where eq.question_id = z.id) from (
+    select min(q.id) id, q.topic_id, q.lesson_id, q.type, q.level from questions q
+     where not q.archived and q.subject_id = p_subject and q.grade = p_grade and q.topic_id is not null
+       and (q.owner_id = u.id or q.shared or u.role = 'admin')
+     group by q.topic_id, q.lesson_id, q.type, q.level, q.content, q.options, octet_length(q.image)
+    having not bool_or(q.id = any(p_exclude))) z $$;
+
+-- Số câu đang có trong ngân hàng, để đối chiếu khi lập ma trận
+create or replace function public.question_pool(p_token text, p_subject bigint, p_grade int) returns jsonb
+language plpgsql stable security definer set search_path = app, extensions, pg_temp as $$
+declare u app.users := app.auth(p_token, 'admin','teacher');
+begin
+  return (select coalesce(jsonb_agg(z), '[]') from (select topic_id, lesson_id, type, level, count(*) n from pool(u, p_subject, p_grade) group by 1, 2, 3, 4) z);
+end $$;
+
+create or replace function public.list_blueprints(p_token text) returns jsonb
+language plpgsql stable security definer set search_path = app, extensions, pg_temp as $$
+declare u app.users := app.auth(p_token, 'admin','teacher');
+begin
+  return (select coalesce(jsonb_agg(to_jsonb(b) - 'owner_id' || jsonb_build_object('subject', s.name, 'owner', o.full_name,
+      'mine', b.owner_id = u.id or u.role = 'admin') order by b.updated_at desc, b.id desc), '[]')
+    from blueprints b join subjects s on s.id = b.subject_id join users o on o.id = b.owner_id
+    where b.owner_id = u.id or b.shared or u.role = 'admin');
+end $$;
+
+create or replace function public.save_blueprint(p_token text, p_data jsonb) returns jsonb
+language plpgsql security definer set search_path = app, extensions, pg_temp as $$
+declare u app.users := app.auth(p_token, 'admin','teacher'); d jsonb := p_data; v_id bigint := (p_data->>'id')::bigint; sid bigint := (p_data->>'subject_id')::bigint; g int := (p_data->>'grade')::int;
+begin
+  if coalesce(trim(d->>'name'), '') = '' then raise exception 'Chưa nhập tên ma trận.'; end if;
+  if length(trim(d->>'name')) > 200 then raise exception 'Tên ma trận dài quá 200 ký tự.'; end if;
+  if (d->>'duration_min')::int not between 1 and 300 then raise exception 'Thời gian làm bài cần từ 1 đến 300 phút.'; end if;
+  if least((d->>'pts_mcq')::numeric, (d->>'pts_tf')::numeric, (d->>'pts_short')::numeric) <= 0 then raise exception 'Điểm mỗi câu phải lớn hơn 0.'; end if;
+  perform check_items(sid, g, d->'items');
+  if v_id is null then insert into blueprints(owner_id, name, subject_id, grade) values (u.id, trim(d->>'name'), sid, g) returning id into v_id;
+  elsif not exists (select 1 from blueprints where id = v_id and (owner_id = u.id or u.role = 'admin')) then raise exception 'Bạn chỉ sửa được ma trận của mình.'; end if;
+  update blueprints set name = trim(d->>'name'), subject_id = sid, grade = g, duration_min = coalesce((d->>'duration_min')::int, duration_min),
+    pts_mcq = coalesce((d->>'pts_mcq')::numeric, pts_mcq), pts_tf = coalesce((d->>'pts_tf')::numeric, pts_tf), pts_short = coalesce((d->>'pts_short')::numeric, pts_short),
+    items = d->'items', shared = coalesce((d->>'shared')::boolean, false), updated_at = now() where id = v_id;
+  return jsonb_build_object('id', v_id);
+end $$;
+
+create or replace function public.delete_blueprint(p_token text, p_id bigint) returns jsonb
+language plpgsql security definer set search_path = app, extensions, pg_temp as $$
+declare u app.users := app.auth(p_token, 'admin','teacher');
+begin
+  delete from blueprints where id = p_id and (owner_id = u.id or u.role = 'admin');
+  if not found then raise exception 'Bạn chỉ xóa được ma trận của mình.'; end if;
+  return '{}';
+end $$;
+
+-- Bốc ngẫu nhiên câu hỏi theo ma trận. Dòng ghi rõ bài học được bốc trước, dòng cả chủ đề bốc sau trong phần còn lại,
+-- nhờ vậy hễ ngân hàng đủ câu thì luôn bốc đủ. p_fresh: ưu tiên câu ít dùng trong các đề đã có.
+create or replace function public.draw_questions(p_token text, p_subject bigint, p_grade int, p_items jsonb, p_exclude jsonb default '[]', p_fresh boolean default true) returns jsonb
+language plpgsql security definer set search_path = app, extensions, pg_temp as $$
+declare u app.users := app.auth(p_token, 'admin','teacher'); ex bigint[] := array(select x::bigint from jsonb_array_elements_text(p_exclude) x);
+  a bigint[]; b bigint[]; total int;
+begin
+  perform check_items(p_subject, p_grade, p_items);
+  select coalesce(sum(need), 0) into total from blueprint_need(p_items);
+  if total = 0 then raise exception 'Ma trận chưa đặt số câu ở ô nào.'; end if;
+  a := array(select z.id from (
+    select p.id, n.need, row_number() over (partition by p.lesson_id, p.type, p.level order by case when p_fresh then p.used end, random()) r
+      from pool(u, p_subject, p_grade, ex) p join blueprint_need(p_items) n on n.lesson_id = p.lesson_id and n.type = p.type and n.level = p.level) z where z.r <= z.need);
+  b := array(select z.id from (
+    select p.id, n.need, row_number() over (partition by p.topic_id, p.type, p.level order by case when p_fresh then p.used end, random()) r
+      from pool(u, p_subject, p_grade, ex) p join blueprint_need(p_items) n on n.lesson_id is null and n.topic_id = p.topic_id and n.type = p.type and n.level = p.level
+     where p.id <> all(a)) z where z.r <= z.need);
+  return jsonb_build_object('need', total, 'questions', (select coalesce(jsonb_agg(jsonb_build_object('id', q.id, 'type', q.type, 'content', q.content, 'image', q.image,
+      'options', q.options, 'answer', q.answer, 'explanation', q.explanation, 'topic_id', q.topic_id, 'topic', topic_name(q.topic_id),
+      'lesson_id', q.lesson_id, 'lesson', lesson_name(q.lesson_id), 'level', q.level) order by array_position(array['mcq','tf','short'], q.type), q.level, random()), '[]')
+    from questions q where q.id = any(a || b)));
+end $$;
+
+-- =====================================================================
 --  API: ĐỀ THI
 -- =====================================================================
 create or replace function public.list_exams(p_token text) returns jsonb
@@ -801,7 +1026,7 @@ begin
     'class_ids', (select coalesce(jsonb_agg(class_id), '[]') from exam_classes where exam_id = e.id),
     'class_names', (select coalesce(jsonb_agg(c.name order by c.name), '[]') from exam_classes ec join classes c on c.id = ec.class_id where ec.exam_id = e.id),
     'questions', (select coalesce(jsonb_agg(jsonb_build_object('id', q.id, 'type', q.type, 'content', q.content, 'image', q.image,
-        'options', q.options, 'answer', q.answer, 'explanation', q.explanation, 'topic', topic_name(q.topic_id), 'level', q.level) order by eq.position), '[]')
+        'options', q.options, 'answer', q.answer, 'explanation', q.explanation, 'topic_id', q.topic_id, 'topic', topic_name(q.topic_id), 'lesson_id', q.lesson_id, 'lesson', lesson_name(q.lesson_id), 'level', q.level) order by eq.position), '[]')
       from exam_questions eq join questions q on q.id = eq.question_id where eq.exam_id = e.id));
 end $$;
 
@@ -1088,7 +1313,8 @@ revoke all on all tables in schema app from public;
 revoke all on all functions in schema app from public;
 do $$
 declare f record;
-  api text[] := array['login','me','logout','change_password','list_users','save_user','import_users','reset_password','delete_user','catalog','add_topics','rename_topic','delete_topic',
+  api text[] := array['login','me','logout','change_password','list_users','save_user','import_users','reset_password','delete_user','catalog','add_topics','rename_topic','delete_topic','add_lessons','rename_lesson','delete_lesson',
+    'question_pool','list_blueprints','save_blueprint','delete_blueprint','draw_questions',
     'save_class','delete_class','save_subject','delete_subject','dashboard','list_questions','save_questions','delete_question','list_exams',
     'get_exam','save_exam','set_exam_status','delete_exam','duplicate_exam','exam_results','exam_stats','regrade_exam','delete_attempt','reopen_attempt',
     'student_home','exam_info','start_attempt','get_attempt','save_answers','submit_attempt','get_review'];

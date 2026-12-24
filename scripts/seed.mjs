@@ -37,6 +37,20 @@ const tin = [
     [true, false, true, true]),
 ]
 
+// Toán 11: nhiều câu theo bài học để thử bốc đề từ ma trận
+const DS = 'Dãy số, cấp số cộng và cấp số nhân', LG = 'Hàm số lượng giác'
+const four = (right, i, step = 1) => { const o = [right, right + step, right - step, right + 2 * step], k = i % 4; return { options: [...o.slice(4 - k), ...o.slice(0, 4 - k)].map((x) => `$${x}$`), answer: k } }
+const pick = (topic, lesson_name, level, content, x) => ({ type: 'mcq', topic, lesson_name, level, content, explanation: '', ...x })
+const toan11 = [1, 2, 3, 4, 5].flatMap((i) => [
+  pick(DS, 'Cấp số cộng', 1, `Cho cấp số cộng $(u_n)$ có $u_1 = ${i}$ và $u_2 = ${3 * i + 1}$. Công sai của cấp số cộng bằng`, four(2 * i + 1, i)),
+  pick(DS, 'Cấp số cộng', 2, `Cho cấp số cộng $(u_n)$ có $u_1 = ${i}$ và công sai $d = 3$. Số hạng $u_{${i + 7}}$ bằng`, four(i + 3 * (i + 6), i, 3)),
+  pick(DS, 'Cấp số nhân', 1, `Cho cấp số nhân $(u_n)$ có $u_1 = ${i}$ và $u_2 = ${i * (i + 1)}$. Công bội của cấp số nhân bằng`, four(i + 1, i)),
+  pick(LG, 'Giá trị lượng giác', 1, `Giá trị của biểu thức $${i}\\sin\\dfrac{\\pi}{2} + ${i + 2}$ bằng`, four(2 * i + 2, i)),
+  { type: 'tf', topic: DS, lesson_name: 'Cấp số cộng', level: 2, content: `Cho cấp số cộng $(u_n)$ có $u_1 = ${i}$ và công sai $d = 2$. Xét tính đúng sai của các khẳng định sau:`,
+    options: [`$u_2 = ${i + 2}$.`, `$u_5 = ${i + 10}$.`, 'Dãy số $(u_n)$ là dãy số tăng.', `Tổng ba số hạng đầu bằng $${3 * i + 6}$.`], answer: [true, false, true, true], explanation: '' },
+  { type: 'short', topic: DS, lesson_name: 'Cấp số nhân', level: 3, content: `Một tờ giấy dày $${i}$ đơn vị. Sau mỗi lần gấp đôi, độ dày tăng gấp 2 lần. Hỏi sau 4 lần gấp, độ dày là bao nhiêu đơn vị?`, options: [], answer: [String(16 * i)], explanation: '' },
+])
+
 export async function seed({ db, rpc }) {
   await db.query(`select app.create_admin('admin', 'admin123', 'Quản trị viên')`)
   const admin = (await rpc('login', { p_username: 'admin', p_password: 'admin123' })).token
@@ -51,8 +65,16 @@ export async function seed({ db, rpc }) {
   const cat = await rpc('catalog', { p_token: gv })
   const sid = (n) => cat.subjects.find((s) => s.name === n).id
   const cid = (n) => cat.classes.find((c) => c.name === n).id
-  const put = async (rows, s) => (await rpc('save_questions', { p_token: gv, p_rows: rows.map((r) => ({ ...r, subject_id: sid(s), grade: 12, shared: true })) })).ids
+  const put = async (rows, s, grade = 12) => (await rpc('save_questions', { p_token: gv, p_rows: rows.map((r) => ({ ...r, subject_id: sid(s), grade, shared: true })) })).ids
   const qToan = await put(toan, 'Toán'), qTin = await put(tin, 'Tin học')
+
+  await put(toan11, 'Toán', 11)
+  const c11 = await rpc('catalog', { p_token: gv }), T = (n) => c11.topics.find((t) => t.name === n).id, L = (n) => c11.lessons.find((l) => l.name === n).id
+  const zero = [0, 0, 0]
+  await rpc('save_blueprint', { p_token: gv, p_data: { name: 'Kiểm tra giữa kì I - Toán 11', subject_id: sid('Toán'), grade: 11, duration_min: 45, pts_mcq: 0.5, pts_tf: 1, pts_short: 2, shared: true, items: [
+    { topic_id: T(DS), lesson_id: L('Cấp số cộng'), goal: 'Biết: nhận ra cấp số cộng, công sai.\nHiểu: tính được số hạng tổng quát.', n: { mcq: [2, 2, 0], tf: [0, 1, 0], short: zero } },
+    { topic_id: T(DS), lesson_id: L('Cấp số nhân'), goal: 'Biết: nhận ra công bội.\nVận dụng: giải bài toán thực tế.', n: { mcq: [3, 0, 0], tf: zero, short: [0, 0, 2] } },
+    { topic_id: T(LG), lesson_id: null, goal: 'Biết: tính giá trị lượng giác của góc đặc biệt.', n: { mcq: [3, 0, 0], tf: zero, short: zero } }] } })
 
   const mk = async (d) => {
     const { id } = await rpc('save_exam', { p_token: gv, p_data: d })

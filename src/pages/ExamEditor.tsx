@@ -1,21 +1,29 @@
 import { useEffect, useState } from 'react'
-import { useNavigate, useParams } from 'react-router-dom'
-import { ArrowDown, ArrowUp, Plus, X } from 'lucide-react'
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
+import { ArrowDown, ArrowUp, Dices, Plus, RefreshCw, X } from 'lucide-react'
 import { rpc, type Catalog, type Question } from '../lib/api'
+import { newItem, type Blueprint } from '../lib/matrix'
 import { fmtScore, fromLocal, LEVELS, QTYPES, SHOW, toLocal, TYPES } from '../lib/util'
-import { Empty, Failed, Field, Loading, Modal, PageHead, Pager, toast, toastError, useBusy, useLoad } from '../components/ui'
+import { ask, Empty, Failed, Field, Loading, Modal, PageHead, Pager, toast, toastError, useBusy, useLoad } from '../components/ui'
 import { MathText } from '../components/question'
 import { Editor, Filters, useQuestionList } from './Questions'
 
 const NEW = { title: '', description: '', kind: 'test', subject_id: 0, grade: 12, duration_min: 50, opens_at: null, closes_at: null, shuffle_questions: true, shuffle_options: true,
   max_attempts: 1, show_result: 'review_after_close', guard: true, max_leaves: 3, pts_mcq: 0.25, pts_tf: 1, pts_short: 0.5, class_ids: [] as number[], questions: [] as Question[], has_attempts: false, status: 'draft' }
 
+const drawAll = (b: Blueprint) => rpc<{ need: number; questions: Question[] }>('draw_questions', { p_subject: b.subject_id, p_grade: b.grade, p_items: b.items })
+
 export default function ExamEditor() {
-  const { id } = useParams(), nav = useNavigate(), [busy, run] = useBusy()
+  const { id } = useParams(), nav = useNavigate(), [busy, run] = useBusy(), bpId = useSearchParams()[0].get('matran')
   const { data, error, reload } = useLoad(async () => {
-    const [cat, exam] = await Promise.all([rpc<Catalog>('catalog'), id ? rpc('get_exam', { p_id: id }) : null])
-    return { cat, exam }
-  }, [id])
+    const [cat, exam, list] = await Promise.all([rpc<Catalog>('catalog'), id ? rpc('get_exam', { p_id: id }) : null, bpId ? rpc<Blueprint[]>('list_blueprints') : []])
+    if (!bpId) return { cat, exam }
+    // Tạo đề từ ma trận: lấy cài đặt của ma trận rồi bốc câu
+    const bp = list.find((b) => b.id === +bpId)
+    if (!bp) throw new Error('Không tìm thấy ma trận.')
+    const { need, questions } = await drawAll(bp), { name, subject_id, grade, duration_min, pts_mcq, pts_tf, pts_short } = bp
+    return { cat, bp, need, exam: { ...NEW, title: name, subject_id, grade, duration_min, pts_mcq, pts_tf, pts_short, questions } }
+  }, [id, bpId])
   const [e, setE] = useState<typeof NEW | null>(null), [pick, setPick] = useState(false), [compose, setCompose] = useState(false)
   useEffect(() => { if (data) setE(data.exam ?? { ...NEW, subject_id: data.cat.subjects[0]?.id }) }, [data])
   if (error) return <Failed error={error} retry={reload} />
@@ -27,6 +35,17 @@ export default function ExamEditor() {
     const same = e.questions.filter((x) => x.type === q.type), other = same[same.indexOf(q) + d]
     if (other) set({ questions: e.questions.map((x) => (x === q ? other : x === other ? q : x)) })
   }
+  // Đổi một câu lấy câu khác cùng chủ đề, bài, dạng và mức độ
+  const swap = (q: Question) => run(async () => {
+    const item = newItem(q.topic_id, q.lesson_id ?? null); item.n[q.type][q.level - 1] = 1
+    const { questions: [other] } = await rpc('draw_questions', { p_subject: e.subject_id, p_grade: e.grade, p_items: [item], p_exclude: e.questions.map((x) => x.id) })
+    if (!other) throw new Error('Ngân hàng không còn câu nào khác cùng chủ đề, bài, dạng và mức độ.')
+    setE((x) => ({ ...x!, questions: x!.questions.map((o) => (o.id === q.id ? other : o)) }))
+  })
+  const redraw = () => run(async () => {
+    if (!await ask('Bốc lại cả đề?', 'Toàn bộ câu đang có trong đề sẽ được thay bằng các câu bốc mới theo ma trận.', 'Bốc lại')) return
+    const r = await drawAll(data.bp!); setE((x) => ({ ...x!, questions: r.questions })); toast(`Đã bốc ${r.questions.length} câu`)
+  })
   const preset = () => {
     const math = cat.subjects.find((s) => s.id === e.subject_id)?.name === 'Toán'
     set({ pts_mcq: 0.25, pts_tf: 1, pts_short: math ? 0.5 : 0.25, duration_min: math ? 90 : 50 })
@@ -85,14 +104,16 @@ export default function ExamEditor() {
           <div className="between"><div><h2>Câu hỏi trong đề</h2>
             <p className="muted">{e.questions.length} câu, tổng {fmtScore(total)} điểm{e.questions.length > 0 && Math.abs(total - 10) > 0.001 && '. Kết quả tự quy về thang 10'}</p></div>
             {!e.has_attempts && <div className="actions"><button className="btn" onClick={() => setCompose(true)}>Soạn câu mới</button><button className="btn primary" onClick={() => setPick(true)}><Plus size={18} />Chọn từ ngân hàng</button></div>}</div>
+          {data.bp && <div className="notice between"><span>Bốc từ ma trận “{data.bp.name}”: {e.questions.length}/{data.need} câu.{e.questions.length < data.need! && <b> Còn thiếu {data.need! - e.questions.length} câu, hãy chọn thêm hoặc soạn mới.</b>} Đề chưa được lưu.</span><button className="btn" disabled={busy} onClick={redraw}><Dices size={18} />Bốc lại cả đề</button></div>}
           {e.has_attempts && <p className="notice">Đã có học sinh làm bài nên danh sách câu được giữ nguyên. Muốn đổi câu hỏi, hãy nhân bản đề.</p>}
           {!e.questions.length ? <Empty title="Đề chưa có câu hỏi">Chọn câu từ ngân hàng hoặc soạn câu mới.</Empty> : QTYPES.map((t) => {
             const list = e.questions.filter((q) => q.type === t)
             return !!list.length && <div key={t}><h3>{TYPES[t].part} ({list.length} câu)</h3><ol className="picked">{list.map((q, i) => (
-              <li key={q.id}><b>{i + 1}</b><div><MathText text={q.content} /><small>{LEVELS[q.level]}{q.topic && ` · ${q.topic}`}</small></div>
+              <li key={q.id}><b>{i + 1}</b><div><MathText text={q.content} /><small>{LEVELS[q.level]}{q.topic && ` · ${q.topic}`}{q.lesson && ` · ${q.lesson}`}</small></div>
                 {!e.has_attempts && <div className="row-actions">
                   <button className="icon" aria-label="Lên" disabled={!i} onClick={() => move(q, -1)}><ArrowUp size={16} /></button>
                   <button className="icon" aria-label="Xuống" disabled={i === list.length - 1} onClick={() => move(q, 1)}><ArrowDown size={16} /></button>
+                  {q.topic_id && <button className="icon" aria-label="Đổi câu khác" title="Đổi câu khác cùng chủ đề, bài, dạng, mức độ" disabled={busy} onClick={() => swap(q)}><RefreshCw size={16} /></button>}
                   <button className="icon" aria-label="Bỏ khỏi đề" onClick={() => set({ questions: e.questions.filter((x) => x !== q) })}><X size={16} /></button></div>}
               </li>))}</ol></div>
           })}
@@ -124,7 +145,7 @@ function Picker({ cat, init, chosen, onClose, onDone }: { cat: Catalog; init: { 
       {l.error ? <Failed error={l.error} retry={l.reload} /> : !l.data ? <Loading /> : !rows.length ? <Empty title="Không có câu phù hợp">Thử bỏ bớt điều kiện lọc.</Empty> : <>
         {rest.length > 0 && <button className="btn link" onClick={() => setSel([...sel, ...rest])}>Chọn cả {rest.length} câu trong trang này</button>}
         <ul className="picklist">{rows.map((q) => <li key={q.id}><label><input type="checkbox" checked={has(q)} onChange={() => toggle(q)} />
-          <div><div className="meta"><span className={'tag ' + q.type}>{TYPES[q.type].name}</span><span>{LEVELS[q.level]}</span><span>{q.topic}</span></div><MathText text={q.content} /></div></label></li>)}</ul>
+          <div><div className="meta"><span className={'tag ' + q.type}>{TYPES[q.type].name}</span><span>{LEVELS[q.level]}</span><span>{q.topic}{q.lesson && ` · ${q.lesson}`}</span></div><MathText text={q.content} /></div></label></li>)}</ul>
         <Pager page={l.page} size={l.size} total={l.data.total} set={l.setPage} /></>}
     </Modal>
   )

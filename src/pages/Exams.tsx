@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
-import { Plus } from 'lucide-react'
+import { Grid3x3, Plus } from 'lucide-react'
 import { rpc } from '../lib/api'
 import { fmtTime, STATUS } from '../lib/util'
 import { Empty, Failed, Loading, PageHead, useLoad } from '../components/ui'
@@ -14,7 +14,7 @@ export default function Exams() {
   const rows = data.filter((e) => (!st || e.status === st) && (e.title + e.code + e.subject).toLowerCase().includes(s.toLowerCase()))
   return (
     <>
-      <PageHead title="Đề thi" sub={`${data.length} đề`}><Link className="btn primary" to="/de-thi/moi"><Plus size={18} />Tạo đề thi</Link></PageHead>
+      <PageHead title="Đề thi" sub={`${data.length} đề`}><Link className="btn" to="/ma-tran"><Grid3x3 size={18} />Bốc từ ma trận</Link><Link className="btn primary" to="/de-thi/moi"><Plus size={18} />Tạo đề thi</Link></PageHead>
       <div className="filters">
         <input type="search" placeholder="Tìm tên đề, mã, môn" aria-label="Tìm đề thi" value={s} onChange={(e) => setS(e.target.value)} />
         <select aria-label="Trạng thái" value={st} onChange={(e) => setSt(e.target.value)}><option value="">Mọi trạng thái</option>{Object.entries(STATUS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select>

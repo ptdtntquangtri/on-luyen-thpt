@@ -4,7 +4,7 @@ import { ABC, TYPES } from './util'
 import { UNREAD_IMG, UNREAD_MATH } from './docx'
 
 export type Parsed = Pick<Question, 'type' | 'content' | 'options' | 'answer' | 'explanation'> & {
-  no: string; topic: string; level: number | null; imgs: number[]; error?: string
+  no: string; topic: string; lesson: string; level: number | null; imgs: number[]; error?: string
 }
 export const sameName = (s: string) => s.normalize('NFC').toLowerCase().replace(/\s+/g, ' ').trim()
 
@@ -39,14 +39,14 @@ function check(q: Parsed): Parsed {
  * Dấu * trước phương án (*B. ...) cũng là đáp án đúng.
  */
 export function parseQuestions(text: string): Parsed[] {
-  const blocks: { no: string; topic: string; level: number | null; body: string[] }[] = []
-  let topic = '', cur: (typeof blocks)[number] | null = null
+  const blocks: { no: string; topic: string; lesson: string; level: number | null; body: string[] }[] = []
+  let topic = '', lesson = '', cur: (typeof blocks)[number] | null = null
   for (const line of text.normalize('NFC').replace(/\r/g, '').replace(/\u00a0/g, ' ').split('\n')) {
-    const q = line.match(/^\s*Câu\s+(\d+)\s*(?:[.:)]|(?=[[(]))\s*(.*)$/i), t = line.match(/^\s*Chủ đề(?:\s+\d+)?\s*[:.]\s*(.+)$/i)
+    const q = line.match(/^\s*Câu\s+(\d+)\s*(?:[.:)]|(?=[[(]))\s*(.*)$/i), t = line.match(/^\s*Chủ đề(?:\s+\d+)?\s*[:.]\s*(.+)$/i), l = line.match(/^\s*Bài học(?:\s+\d+)?\s*[:.]\s*(.+)$/i)
     if (q) {
       const lv = q[2].match(/^[[(]\s*([^\])]{1,20})\s*[\])]\s*[.:]?\s*/), level = lv ? levelOf(lv[1]) : null
-      blocks.push((cur = { no: q[1], topic, level, body: [level ? q[2].slice(lv![0].length) : q[2]] }))
-    } else if (t) { topic = t[1].trim(); cur = null }
+      blocks.push((cur = { no: q[1], topic, lesson, level, body: [level ? q[2].slice(lv![0].length) : q[2]] }))
+    } else if (t) { topic = t[1].trim(); lesson = ''; cur = null } else if (l) { lesson = l[1].trim(); cur = null }
     // Tiêu đề phần, dòng "Hết", bảng đáp án cuối đề không thuộc câu nào
     else if (/^\s*(PHẦN\s+([IVX]+|\d+)\b|[-–—.*\s]*HẾT[-–—.*\s]*$|BẢNG ĐÁP ÁN)/i.test(line)) cur = null
     else cur?.body.push(line)
@@ -54,7 +54,7 @@ export function parseQuestions(text: string): Parsed[] {
   return blocks.map(parseBlock).map(check)
 }
 
-function parseBlock({ no, topic, level, body }: { no: string; topic: string; level: number | null; body: string[] }): Parsed {
+function parseBlock({ no, topic, lesson, level, body }: { no: string; topic: string; lesson: string; level: number | null; body: string[] }): Parsed {
   let b = '\n' + body.join('\n'), explanation = '', key = ''
   const imgs = [...b.matchAll(/\[Hình (\d+)\]/g)].map((m) => +m[1])
   b = b.replace(/[ \t]*\[Hình \d+\][ \t]*/g, ' ')
@@ -64,7 +64,7 @@ function parseBlock({ no, topic, level, body }: { no: string; topic: string; lev
   if (ex) { explanation = ex[1].trim(); b = b.slice(0, ex.index) }
   const ka = b.match(/\n\s*(?:Đáp án|Đáp số)(?:\s+đúng)?\s*[:.]?\s*(.+)/i) ?? explanation.match(/^\s*(?:Đáp án)\s*[:.]\s*(.+)/i)
   if (ka) { key = ka[1].trim(); b = b.replace(ka[0], ''); explanation = explanation.replace(ka[0], '').trim() }
-  const base = { no, topic, level, imgs, explanation }
+  const base = { no, topic, lesson, level, imgs, explanation }
 
   const flat = b.replace(/\$[^$\n]*\$/g, (m) => '$'.repeat(m.length))
   // Tìm lần lượt các nhãn theo đúng thứ tự, ở đầu dòng hoặc sau khoảng trắng
@@ -97,11 +97,11 @@ function parseBlock({ no, topic, level, body }: { no: string; topic: string; lev
   return { ...base, type: 'short', content: b.trim(), options: [], answer: splitShort(key), error: key ? undefined : 'Chưa có đáp án' }
 }
 
-export const EXCEL_HEAD = ['Dạng câu', 'Nội dung câu hỏi', 'A', 'B', 'C', 'D', 'Đáp án', 'Chủ đề', 'Mức độ', 'Lời giải']
+export const EXCEL_HEAD = ['Dạng câu', 'Nội dung câu hỏi', 'A', 'B', 'C', 'D', 'Đáp án', 'Chủ đề', 'Bài học', 'Mức độ', 'Lời giải']
 export const EXCEL_SAMPLE = [
-  ['Nhiều phương án', 'Nghiệm của phương trình $2x - 6 = 0$ là', '$x = 2$', '$x = 3$', '$x = 6$', '$x = -3$', 'B', 'Phương trình', 'Biết', '$2x = 6$ nên $x = 3$.'],
-  ['Đúng/Sai', 'Cho hàm số $y = x^2$. Xét tính đúng sai:', 'Đồ thị là một parabol.', 'Hàm số đồng biến trên $\\mathbb{R}$.', 'Giá trị nhỏ nhất bằng $0$.', 'Đồ thị đi qua điểm $(1; 2)$.', 'Đ S Đ S', 'Hàm số', 'Hiểu', ''],
-  ['Trả lời ngắn', 'Tính $\\dfrac{5}{2}$ dưới dạng số thập phân.', '', '', '', '', '2,5', 'Phương trình', 'Biết', ''],
+  ['Nhiều phương án', 'Nghiệm của phương trình $2x - 6 = 0$ là', '$x = 2$', '$x = 3$', '$x = 6$', '$x = -3$', 'B', 'Phương trình', 'Phương trình bậc nhất', 'Biết', '$2x = 6$ nên $x = 3$.'],
+  ['Đúng/Sai', 'Cho hàm số $y = x^2$. Xét tính đúng sai:', 'Đồ thị là một parabol.', 'Hàm số đồng biến trên $\\mathbb{R}$.', 'Giá trị nhỏ nhất bằng $0$.', 'Đồ thị đi qua điểm $(1; 2)$.', 'Đ S Đ S', 'Hàm số', 'Hàm số bậc hai', 'Hiểu', ''],
+  ['Trả lời ngắn', 'Tính $\\dfrac{5}{2}$ dưới dạng số thập phân.', '', '', '', '', '2,5', 'Phương trình', '', 'Biết', ''],
 ]
 
 /** Bảng Excel -> câu hỏi. Ô ngày tháng được giữ nguyên kiểu Date để phát hiện trường hợp Excel tự đổi "1/2" thành ngày. */
@@ -110,7 +110,7 @@ export function parseSheet(rows: unknown[][]): Parsed[] {
   const h = rows.findIndex((r) => r.some((c) => /^(nội dung|câu hỏi)/.test(norm(c))) && r.some((c) => /^đáp án/.test(norm(c))))
   if (h < 0) throw new Error('Không thấy dòng tiêu đề có cột “Nội dung câu hỏi” và “Đáp án”. Hãy dùng tệp mẫu.')
   const col = (re: RegExp) => rows[h].findIndex((c) => re.test(norm(c)))
-  const cType = col(/^dạng/), cText = col(/^(nội dung|câu hỏi)/), cKey = col(/^đáp án/), cTopic = col(/^chủ đề/), cLevel = col(/^mức/), cEx = col(/^(lời giải|giải thích|hướng dẫn)/)
+  const cType = col(/^dạng/), cText = col(/^(nội dung|câu hỏi)/), cKey = col(/^đáp án/), cTopic = col(/^chủ đề/), cLesson = col(/^bài( học)?$/), cLevel = col(/^mức/), cEx = col(/^(lời giải|giải thích|hướng dẫn)/)
   const cOpt = [...ABC].map((l) => col(new RegExp(`^(phương án |ý )?${l.toLowerCase()}$`))).filter((i) => i >= 0)
   return rows.slice(h + 1).map((r, i): Parsed | null => {
     const at = (c: number) => (c < 0 ? '' : str(r[c])), content = at(cText), key = at(cKey)
@@ -120,7 +120,7 @@ export function parseSheet(rows: unknown[][]): Parsed[] {
     const kind = norm(at(cType)), marks = parseTF(key)
     const type: QType | null = /đúng|đ\/s|sai/.test(kind) ? 'tf' : /ngắn/.test(kind) ? 'short' : /phương án|trắc nghiệm|abcd|nhiều/.test(kind) ? 'mcq'
       : kind ? null : !options.length ? 'short' : options.length === 4 && marks.length === 4 && !/^[a-f]$/i.test(key) ? 'tf' : 'mcq'
-    const q = { no: String(h + i + 2), topic: at(cTopic), level: levelOf(at(cLevel)), imgs: [], content, explanation: at(cEx), type: type ?? 'mcq', options: type === 'short' ? [] : options }
+    const q = { no: String(h + i + 2), topic: at(cTopic), lesson: at(cLesson), level: levelOf(at(cLevel)), imgs: [], content, explanation: at(cEx), type: type ?? 'mcq', options: type === 'short' ? [] : options }
     if (!type) return { ...q, answer: null, error: `Dạng câu “${at(cType)}” chưa đúng. Hãy ghi một trong: ${Object.values(TYPES).map((t) => t.name).join('; ')}` }
     const isDate = [...cOpt, cKey, cText].some((c) => r[c] instanceof Date)
     if (isDate) return { ...q, answer: null, error: 'Excel đã tự đổi một ô thành ngày tháng (ví dụ 1/2). Hãy định dạng ô đó là Text rồi gõ lại' }
@@ -131,32 +131,35 @@ export function parseSheet(rows: unknown[][]): Parsed[] {
   }).filter((q): q is Parsed => !!q)
 }
 
-export interface TopicRow { no: number; name: string; subject_id: number; grade: number; error?: string; exists?: boolean }
-export const TOPIC_HEAD = ['Môn', 'Khối', 'Chủ đề']
-/** Đọc danh sách chủ đề. Ô Môn, Khối để trống (hoặc gộp ô) thì theo dòng trên; chưa có dòng trên thì theo môn, khối đang chọn. */
-export function parseTopics(rows: unknown[][], cat: Pick<Catalog, 'subjects' | 'topics'>, now: { subject_id: number; grade: number }): TopicRow[] {
+export interface TopicRow { no: number; name: string; lesson: string; subject_id: number; grade: number; error?: string; exists?: boolean }
+export const TOPIC_HEAD = ['Môn', 'Khối', 'Chủ đề', 'Bài học']
+/** Đọc danh sách chủ đề, bài học. Ô Môn, Khối (và Chủ đề, nếu dòng có tên bài) để trống (hoặc gộp ô) thì theo dòng trên; chưa có dòng trên thì theo môn, khối đang chọn. */
+export function parseTopics(rows: unknown[][], cat: Pick<Catalog, 'subjects' | 'topics' | 'lessons'>, now: { subject_id: number; grade: number }): TopicRow[] {
   const str = (c: unknown) => (c == null ? '' : String(c)).normalize('NFC').replace(/\s+/g, ' ').trim(), norm = (c: unknown) => sameName(str(c))
   const isName = (c: unknown) => /^(chủ đề|chuyên đề|tên (chủ đề|chuyên đề).*)$/.test(norm(c)), subj = (s: string) => sameName(s).replace(/^môn /, '').replace(/lý/g, 'lí').replace(/hoá/g, 'hóa')
   // “Vật lý” = “Vật lí”; “Hóa” = “Hóa học”, miễn là chỉ khớp đúng một môn
   const subjectId = (s: string) => { const k = subj(s), near = cat.subjects.filter((x) => subj(x.name).startsWith(k + ' ') || k.startsWith(subj(x.name) + ' ')); return (cat.subjects.find((x) => subj(x.name) === k) ?? (near.length === 1 ? near[0] : undefined))?.id }
   const h = rows.findIndex((r) => r.some(isName)), col = (re: RegExp) => (h < 0 ? -1 : rows[h].findIndex((c) => re.test(norm(c))))
   if (h < 0 && rows.some((r) => r.filter((c) => str(c)).length > 1)) throw new Error('Không thấy dòng tiêu đề có cột “Chủ đề”. Hãy dùng tệp mẫu.')
-  const cName = h < 0 ? -1 : rows[h].findIndex(isName), cSubj = col(/^(tên )?môn/), cGrade = col(/^(khối|lớp)/)
+  const cName = h < 0 ? -1 : rows[h].findIndex(isName), cSubj = col(/^(tên )?môn/), cGrade = col(/^(khối|lớp)/), cLesson = col(/^(tên )?bài( học)?$/)
   const seen = new Set(cat.topics.map((t) => `${t.subject_id}|${t.grade}|${sameName(t.name)}`)), out: TopicRow[] = []
-  let sText = '', gText = ''
+  for (const l of cat.lessons) { const t = cat.topics.find((x) => x.id === l.topic_id); if (t) seen.add(`${t.subject_id}|${t.grade}|${sameName(t.name)}|${sameName(l.name)}`) }
+  let sText = '', gText = '', above: unknown
   rows.slice(h + 1).forEach((r, i) => {
     sText = (cSubj < 0 ? '' : str(r[cSubj])) || sText; gText = (cGrade < 0 ? '' : str(r[cGrade])) || gText
-    const raw = h < 0 ? r.find((c) => str(c)) : r[cName], name = raw instanceof Date ? raw.toLocaleDateString('vi-VN', { timeZone: 'UTC' }) : str(raw)
+    const rawLesson = cLesson < 0 ? '' : r[cLesson], lesson = str(rawLesson)
+    const raw = h < 0 ? r.find((c) => str(c)) : str(r[cName]) ? r[cName] : lesson ? above : '', name = raw instanceof Date ? raw.toLocaleDateString('vi-VN', { timeZone: 'UTC' }) : str(raw)
     if (!name) return
+    above = raw
     const s = sText ? subjectId(sText) : now.subject_id
     const g = gText ? Number(/^(?:khối|lớp)?\s*(10|11|12)$/i.exec(gText)?.[1]) : now.grade
-    const row: TopicRow = { no: h + i + 2, name, subject_id: s ?? 0, grade: g || 0 }, k = `${s}|${g}|${sameName(name)}`
-    if (raw instanceof Date) row.error = 'Excel đã tự đổi ô này thành ngày tháng. Hãy định dạng ô là Text rồi gõ lại'
+    const row: TopicRow = { no: h + i + 2, name, lesson, subject_id: s ?? 0, grade: g || 0 }, kt = `${s}|${g}|${sameName(name)}`, k = lesson ? `${kt}|${sameName(lesson)}` : kt
+    if (raw instanceof Date || rawLesson instanceof Date) row.error = 'Excel đã tự đổi ô này thành ngày tháng. Hãy định dạng ô là Text rồi gõ lại'
     else if (!s) row.error = `Không có môn “${sText}” trong hệ thống`
     else if (!g) row.error = `Khối “${gText}” chưa đúng, chỉ ghi 10, 11 hoặc 12`
-    else if (name.length > 150) row.error = 'Tên chủ đề dài quá 150 ký tự'
+    else if (name.length > 150 || lesson.length > 150) row.error = `Tên ${name.length > 150 ? 'chủ đề' : 'bài học'} dài quá 150 ký tự`
     else if (seen.has(k)) row.exists = true
-    else seen.add(k)
+    else seen.add(k).add(kt)
     out.push(row)
   })
   return out
