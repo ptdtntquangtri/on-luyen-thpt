@@ -161,6 +161,10 @@ alter table app.lessons enable row level security;
 alter table app.questions add column if not exists lesson_id bigint references app.lessons(id) on delete set null;
 create index if not exists questions_lesson_idx on app.questions(lesson_id);
 
+-- Quản trị viên xin chia sẻ câu của giáo viên: 'wait' = chờ giáo viên ra câu trả lời, 'no' = giáo viên không đồng ý
+alter table app.questions add column if not exists share_ask text check (share_ask in ('wait','no'));
+create index if not exists questions_ask_idx on app.questions(owner_id) where share_ask = 'wait';
+
 -- Ma trận đề. items = [{topic_id, lesson_id (null: cả chủ đề), goal: yêu cầu cần đạt, n: {mcq|tf|short: [Biết, Hiểu, Vận dụng]}}]
 create table if not exists app.blueprints (
   id           bigint generated always as identity primary key,
@@ -479,7 +483,10 @@ begin
     end if;
     update questions set subject_id = sid, grade = g, topic_id = tid, lesson_id = lid, level = coalesce((d->>'level')::int, 1), type = t,
       content = trim(d->>'content'), image = nullif(d->>'image',''), options = o, answer = ans,
-      explanation = trim(coalesce(d->>'explanation','')), shared = coalesce((d->>'shared')::boolean, false)
+      explanation = trim(coalesce(d->>'explanation','')),
+      -- Chỉ người ra câu mới quyết định được việc dùng chung; quản trị viên sửa hộ thì giữ nguyên
+      shared = case when old.owner_id = u.id then coalesce((d->>'shared')::boolean, false) else old.shared end,
+      share_ask = case when old.owner_id = u.id and (d->>'shared')::boolean then null else old.share_ask end
     where id = v_id;
   end if;
   return v_id;
@@ -821,6 +828,7 @@ begin
     'teachers', (select count(*) from users where role = 'teacher'),
     'classes', (select count(*) from classes),
     'questions', (select count(*) from questions where not archived and (adm or owner_id = u.id)),
+    'asks', (select count(*) from questions where owner_id = u.id and share_ask = 'wait' and not archived),
     'exams', (select count(*) from exams where adm or owner_id = u.id),
     'taking', (select count(*) from attempts a join exams e on e.id = a.exam_id
                 where a.submitted_at is null and a.deadline > now() and (adm or e.owner_id = u.id)),
@@ -835,27 +843,35 @@ end $$;
 -- =====================================================================
 --  API: NGÂN HÀNG CÂU HỎI
 -- =====================================================================
+create or replace function app.find_questions(u app.users, p_filter jsonb) returns setof app.questions
+language plpgsql stable set search_path = app, pg_temp as $$
+declare s text := '%' || lower(trim(coalesce(p_filter->>'search',''))) || '%';
+begin
+  return query select q.* from questions q
+   where not q.archived and (q.owner_id = u.id or q.shared or u.role = 'admin')
+     and (p_filter->>'subject_id' is null or q.subject_id = (p_filter->>'subject_id')::bigint)
+     and (p_filter->>'grade' is null or q.grade = (p_filter->>'grade')::int)
+     and (p_filter->>'topic_id' is null or q.topic_id = (p_filter->>'topic_id')::bigint)
+     and (p_filter->>'lesson_id' is null or case when p_filter->>'lesson_id' = 'none' then q.lesson_id is null else q.lesson_id = (p_filter->>'lesson_id')::bigint end)
+     and (p_filter->>'type' is null or q.type = p_filter->>'type')
+     and (p_filter->>'level' is null or q.level = (p_filter->>'level')::int)
+     and (not coalesce((p_filter->>'mine')::boolean, false) or q.owner_id = u.id)
+     and (lower(q.content) like s or lower(topic_name(q.topic_id)) like s or lower(lesson_name(q.lesson_id)) like s)
+     and case p_filter->>'share' when 'yes' then q.shared when 'no' then not q.shared when 'wait' then q.share_ask = 'wait' else true end;
+end $$;
+
 create or replace function public.list_questions(p_token text, p_filter jsonb default '{}', p_page int default 0) returns jsonb
 language plpgsql stable security definer set search_path = app, extensions, pg_temp as $$
-declare u app.users := app.auth(p_token, 'admin','teacher'); s text := '%' || lower(trim(coalesce(p_filter->>'search',''))) || '%';
+declare u app.users := app.auth(p_token, 'admin','teacher');
 begin
   return (
-    with f as (select q.* from questions q
-      where not q.archived and (q.owner_id = u.id or q.shared or u.role = 'admin')
-        and (p_filter->>'subject_id' is null or q.subject_id = (p_filter->>'subject_id')::bigint)
-        and (p_filter->>'grade' is null or q.grade = (p_filter->>'grade')::int)
-        and (p_filter->>'topic_id' is null or q.topic_id = (p_filter->>'topic_id')::bigint)
-        and (p_filter->>'lesson_id' is null or case when p_filter->>'lesson_id' = 'none' then q.lesson_id is null else q.lesson_id = (p_filter->>'lesson_id')::bigint end)
-        and (p_filter->>'type' is null or q.type = p_filter->>'type')
-        and (p_filter->>'level' is null or q.level = (p_filter->>'level')::int)
-        and (not coalesce((p_filter->>'mine')::boolean, false) or q.owner_id = u.id)
-        and (lower(q.content) like s or lower(topic_name(q.topic_id)) like s or lower(lesson_name(q.lesson_id)) like s)),
+    with f as (select * from find_questions(u, p_filter)),
     pg as (select f.* from f order by id desc limit 30 offset greatest(p_page,0) * 30)
-    select jsonb_build_object('total', (select count(*) from f), 'rows', coalesce((
+    select jsonb_build_object('total', (select count(*) from f), 'asks', (select count(*) from questions where owner_id = u.id and share_ask = 'wait' and not archived), 'rows', coalesce((
       select jsonb_agg(jsonb_build_object('id', p.id, 'subject_id', p.subject_id, 'subject', sb.name, 'grade', p.grade,
         'topic_id', p.topic_id, 'topic', topic_name(p.topic_id), 'lesson_id', p.lesson_id, 'lesson', lesson_name(p.lesson_id), 'level', p.level, 'type', p.type, 'content', p.content, 'image', p.image, 'options', p.options,
         'answer', p.answer, 'explanation', p.explanation, 'shared', p.shared, 'owner', o.full_name,
-        'mine', p.owner_id = u.id or u.role = 'admin',
+        'mine', p.owner_id = u.id or u.role = 'admin', 'own', p.owner_id = u.id, 'share_ask', p.share_ask,
         'used', (select count(*) from exam_questions where question_id = p.id)) order by p.id desc)
       from pg p join subjects sb on sb.id = p.subject_id join users o on o.id = p.owner_id), '[]')));
 end $$;
@@ -894,6 +910,64 @@ begin
       raise exception 'Bài học không thuộc chủ đề đã chọn.'; end if;
   end if;
   update questions set topic_id = coalesce(p_topic, topic_id), lesson_id = case when p_topic is null then lesson_id else p_lesson end, level = coalesce(p_level, level) where id = any(ids);
+  return jsonb_build_object('count', cardinality(ids));
+end $$;
+
+-- Mọi câu khớp bộ lọc mà người gọi được sửa, để chọn tất cả các trang
+create or replace function public.question_ids(p_token text, p_filter jsonb default '{}') returns jsonb
+language plpgsql stable security definer set search_path = app, extensions, pg_temp as $$
+declare u app.users := app.auth(p_token, 'admin','teacher');
+begin
+  return (select coalesce(jsonb_agg(jsonb_build_object('id', q.id, 'subject_id', q.subject_id, 'grade', q.grade, 'topic_id', q.topic_id, 'shared', q.shared, 'share_ask', q.share_ask,
+      'own', q.owner_id = u.id, 'used', (select count(*) from exam_questions where question_id = q.id)) order by q.id desc), '[]')
+    from find_questions(u, p_filter) q where q.owner_id = u.id or u.role = 'admin');
+end $$;
+
+create or replace function app.id_list(p_ids jsonb) returns bigint[] language plpgsql immutable as $$
+declare r bigint[] := array(select distinct x::bigint from jsonb_array_elements_text(p_ids) x);
+begin
+  if cardinality(r) not between 1 and 500 then raise exception 'Mỗi lần xử lý từ 1 đến 500 câu.'; end if;
+  return r;
+end $$;
+
+-- Chia sẻ hoặc ngừng chia sẻ nhiều câu. Câu của mình: có hiệu lực ngay.
+-- Quản trị viên với câu của giáo viên khác: chỉ gửi (hoặc rút) yêu cầu, giáo viên ra câu đồng ý thì câu mới dùng chung.
+create or replace function public.share_questions(p_token text, p_ids jsonb, p_shared boolean) returns jsonb
+language plpgsql security definer set search_path = app, extensions, pg_temp as $$
+declare u app.users := app.auth(p_token, 'admin','teacher'); ids bigint[] := app.id_list(p_ids); done int; asked int := 0;
+begin
+  if p_shared is null then raise exception 'Chưa chọn chia sẻ hay ngừng chia sẻ.'; end if;
+  if u.role <> 'admin' and exists (select 1 from questions where id = any(ids) and owner_id <> u.id) then raise exception 'Bạn chỉ chia sẻ được câu hỏi của mình.'; end if;
+  update questions set shared = p_shared, share_ask = null where id = any(ids) and owner_id = u.id and not archived and shared <> p_shared;
+  get diagnostics done = row_count;
+  if u.role = 'admin' then
+    if p_shared then update questions set share_ask = 'wait' where id = any(ids) and owner_id <> u.id and not archived and not shared and share_ask is distinct from 'wait';
+    else update questions set share_ask = null where id = any(ids) and owner_id <> u.id and share_ask = 'wait'; end if;
+    get diagnostics asked = row_count;
+  end if;
+  return jsonb_build_object('done', done, 'asked', asked);
+end $$;
+
+-- Giáo viên ra câu trả lời yêu cầu chia sẻ. p_ids trống: trả lời mọi câu đang chờ
+create or replace function public.answer_share(p_token text, p_ok boolean, p_ids jsonb default null) returns jsonb
+language plpgsql security definer set search_path = app, extensions, pg_temp as $$
+declare u app.users := app.auth(p_token, 'admin','teacher'); ids bigint[] := case when p_ids is not null then app.id_list(p_ids) end; n int;
+begin
+  if p_ok is null then raise exception 'Chưa chọn đồng ý hay không.'; end if;
+  update questions set shared = p_ok, share_ask = case when p_ok then null else 'no' end
+   where owner_id = u.id and share_ask = 'wait' and not archived and (ids is null or id = any(ids));
+  get diagnostics n = row_count;
+  return jsonb_build_object('count', n);
+end $$;
+
+-- Xóa nhiều câu một lần: được cả hoặc không xóa câu nào. Câu đã nằm trong đề thì chỉ ẩn khỏi ngân hàng.
+create or replace function public.delete_questions(p_token text, p_ids jsonb) returns jsonb
+language plpgsql security definer set search_path = app, extensions, pg_temp as $$
+declare u app.users := app.auth(p_token, 'admin','teacher'); ids bigint[] := app.id_list(p_ids);
+begin
+  if u.role <> 'admin' and exists (select 1 from questions where id = any(ids) and owner_id <> u.id) then raise exception 'Bạn chỉ xóa được câu hỏi của mình.'; end if;
+  update questions set archived = true where id = any(ids) and exists (select 1 from exam_questions where question_id = questions.id);
+  delete from questions where id = any(ids) and not exists (select 1 from exam_questions where question_id = questions.id);
   return jsonb_build_object('count', cardinality(ids));
 end $$;
 
@@ -1336,7 +1410,7 @@ do $$
 declare f record;
   api text[] := array['login','me','logout','change_password','list_users','save_user','import_users','reset_password','delete_user','catalog','add_topics','rename_topic','delete_topic','add_lessons','rename_lesson','delete_lesson',
     'question_pool','list_blueprints','save_blueprint','delete_blueprint','draw_questions',
-    'save_class','delete_class','save_subject','delete_subject','dashboard','list_questions','save_questions','assign_questions','delete_question','list_exams',
+    'save_class','delete_class','save_subject','delete_subject','dashboard','list_questions','save_questions','assign_questions','question_ids','share_questions','answer_share','delete_questions','delete_question','list_exams',
     'get_exam','save_exam','set_exam_status','delete_exam','duplicate_exam','exam_results','exam_stats','regrade_exam','delete_attempt','reopen_attempt',
     'student_home','exam_info','start_attempt','get_attempt','save_answers','submit_attempt','get_review'];
 begin

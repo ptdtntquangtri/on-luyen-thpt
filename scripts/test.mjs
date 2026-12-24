@@ -155,6 +155,31 @@ await test('xếp nhiều câu vào bài cùng lúc, đúng quyền; lọc câu 
   await go({ p_level: 3 }); const r = (await rpc('list_questions', { p_token: gv, p_filter: { lesson_id: l.id } })).rows; assert.deepEqual(r.map((x) => [x.lesson_id, x.level, x.answer]), [[l.id, 3, 0], [l.id, 3, 0]])
   for (const id of qs) await rpc('delete_question', { p_token: gv, p_id: id })
 })
+await test('chia sẻ nhiều câu: câu mình có hiệu lực ngay, câu người khác phải được đồng ý', async () => {
+  const mk = async (tk, c) => (await rpc('save_questions', { p_token: tk, p_rows: [1, 2, 3].map((i) => ({ ...Q[0], grade: 11, content: c + i })) })).ids
+  const a = await mk(gv, 'chiase'), ad = await mk(admin, 'cuaadmin'), F = { grade: 11, search: 'chiase' }
+  const see = async (tk, f = F) => (await rpc('list_questions', { p_token: tk, p_filter: f })).total, share = (tk, ids, p_shared = true) => rpc('share_questions', { p_token: tk, p_ids: ids, p_shared })
+  const asks = async (tk) => [(await rpc('list_questions', { p_token: tk })).asks, (await rpc('dashboard', { p_token: tk })).asks]
+  // Giáo viên: chia sẻ ngay, người khác không động vào được
+  await fails(share(gv2, a), /của mình/); await assert.rejects(share(s1, a), (e) => e.code === 'PT403'); await fails(share(gv, []), /1 đến 500/)
+  assert.deepEqual(await share(gv, a.slice(0, 2)), { done: 2, asked: 0 }); assert.equal(await see(gv2), 2); await fails(share(gv2, a.slice(0, 1), false), /của mình/)
+  assert.deepEqual(await share(gv, a, false), { done: 2, asked: 0 }); assert.equal(await see(gv2), 0)
+  // Quản trị: câu mình chia sẻ ngay, câu giáo viên chỉ gửi yêu cầu; sửa câu cũng không bật được dùng chung
+  assert.deepEqual(await share(admin, [...a, ...ad]), { done: 3, asked: 3 }); assert.equal(await see(gv2), 0); assert.equal(await see(gv2, { grade: 11, search: 'cuaadmin' }), 3)
+  await rpc('save_questions', { p_token: admin, p_rows: [{ ...Q[0], grade: 11, id: a[0], content: 'chiase1', shared: true }] }); assert.equal(await see(gv2), 0)
+  assert.deepEqual(await asks(gv), [3, 3]); assert.deepEqual(await asks(gv2), [0, 0]); assert.equal(await see(gv, { share: 'wait' }), 3)
+  for (const tk of [admin, gv2]) assert.equal((await rpc('answer_share', { p_token: tk, p_ok: true, p_ids: a })).count, 0)
+  assert.equal((await rpc('answer_share', { p_token: gv, p_ok: true, p_ids: [a[0]] })).count, 1); assert.equal(await see(gv2), 1)
+  assert.deepEqual(await share(admin, [a[1]], false), { done: 0, asked: 1 }); assert.equal((await rpc('answer_share', { p_token: gv, p_ok: false })).count, 1); assert.equal(await see(gv2), 1)
+  assert.deepEqual((await rpc('question_ids', { p_token: admin, p_filter: F })).map((q) => [q.id, q.own, q.shared, q.share_ask]), [[a[2], false, false, 'no'], [a[1], false, false, null], [a[0], false, true, null]])
+  await share(admin, [a[0]], false); assert.equal(await see(gv2), 1) // quản trị không tự ngừng chia sẻ câu của giáo viên
+  assert.equal((await rpc('question_ids', { p_token: gv2, p_filter: { grade: 11 } })).length, 0) // câu dùng chung của người khác không nằm trong phần chọn tất cả
+  // Giáo viên tự lưu câu ở dạng dùng chung cũng là trả lời yêu cầu
+  await share(admin, [a[2]]); await rpc('save_questions', { p_token: gv, p_rows: [{ ...Q[0], grade: 11, id: a[2], content: 'chiase3', shared: true }] }); assert.deepEqual(await asks(gv), [0, 0]); assert.equal(await see(gv2), 2)
+  // Xóa nhiều câu một lần
+  await fails(rpc('delete_questions', { p_token: gv2, p_ids: a }), /của mình/); assert.equal(await see(gv), 3)
+  assert.equal((await rpc('delete_questions', { p_token: gv, p_ids: a })).count, 3); await rpc('delete_questions', { p_token: admin, p_ids: ad }); assert.equal(await see(admin, { grade: 11 }), 0)
+})
 // Ngân hàng khối 10: bài A có 3 câu Biết, bài B có 2, 1 câu chưa xếp bài; thêm 1 câu nhập trùng và 1 câu Đúng/Sai mức Hiểu
 const bank = { subject_id, grade: 10, topic: 'Ma tran' }, mk1 = (content, lesson_name, x = {}) => ({ ...Q[0], ...bank, content, lesson_name, ...x })
 const bk = (await rpc('save_questions', { p_token: gv, p_rows: [mk1('a1', 'A'), mk1('a2', 'A'), mk1('a3', 'A'), mk1('b1', 'B'), mk1('b2', 'B'), mk1('c1', ''), mk1('a1', 'A'), { ...Q[2], ...bank, lesson_name: 'B', level: 2 }] })).ids

@@ -4,7 +4,7 @@ export interface User { id: string; username: string; full_name: string; role: R
 export interface Question {
   id?: number; subject_id: number; subject?: string; grade: number; topic_id: number | null; topic?: string; lesson_id?: number | null; lesson?: string; level: number; type: QType
   content: string; image: string | null; options: string[]; answer: any; explanation: string
-  shared: boolean; mine?: boolean; owner?: string; used?: number
+  shared: boolean; mine?: boolean; own?: boolean; share_ask?: 'wait' | 'no' | null; owner?: string; used?: number
 }
 export type Answer = number | (boolean | null)[] | string
 export type Answers = Record<string, Answer>

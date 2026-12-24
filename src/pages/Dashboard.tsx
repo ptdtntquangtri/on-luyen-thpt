@@ -19,6 +19,7 @@ export default function Dashboard() {
     <>
       <PageHead title="Tổng quan" sub={`Xin chào ${user!.full_name}`}><Link className="btn primary" to="/de-thi/moi"><Plus size={18} />Tạo đề thi</Link></PageHead>
       <div className="stats">{stats.map(([l, n, to]) => <Link key={l} to={to}><b>{n}</b><span>{l}</span></Link>)}</div>
+      {d.asks > 0 && <div className="ask-bar"><p><b>Quản trị viên xin chia sẻ {d.asks} câu hỏi của thầy/cô</b> cho giáo viên khác dùng chung.</p><Link className="btn" to="/cau-hoi?chiase=wait">Xem và trả lời</Link></div>}
       {!d.questions && !d.exams && (
         <section className="panel"><h2>Bắt đầu trong ba bước</h2>
           <ol className="steps">
