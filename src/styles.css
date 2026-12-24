@@ -3,7 +3,7 @@
   --board: #17473a; --board-2: #0f362c; --chalk: #ffd166; --ink: #2247b0; --ink-soft: #e8edfb;
   --red: #b92c2c; --red-soft: #fcebea; --green: #1c7448; --green-soft: #e4f4ea; --amber: #8a5a00; --amber-soft: #fff3d6;
   --text: #17221e; --muted: #55645d; --line: #d5ded9; --bg: #f2f6f4; --card: #fff; --r: 8px;
-  font-family: 'Be Vietnam Pro', system-ui, sans-serif; color: var(--text); background: var(--bg); line-height: 1.55; font-size: 16px;
+  font-family: 'Be Vietnam Pro', system-ui, sans-serif; color: var(--text); background: var(--bg); line-height: 1.55; font-size: 16px; color-scheme: only light;
 }
 * { box-sizing: border-box }
 body { margin: 0 }
@@ -12,7 +12,7 @@ h1 { font-size: 1.6rem; line-height: 1.25; text-wrap: balance } h2 { font-size: 
 a { color: var(--ink) }
 small { color: var(--muted); font-size: .86rem }
 code { font-family: ui-monospace, Consolas, monospace; font-weight: 700; letter-spacing: .04em }
-:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px }
+:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px } :is(.enter, .side, .topbar, .login-board, .share, .exam-bar, .ending) :focus-visible { outline-color: var(--chalk) }
 .muted { color: var(--muted) } .pre, .mt { white-space: pre-line } .nowrap { white-space: nowrap }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
 .stack { display: grid; gap: 14px; align-content: start }
@@ -31,8 +31,8 @@ code { font-family: ui-monospace, Consolas, monospace; font-weight: 700; letter-
 .btn.link { border: 0; background: none; color: var(--ink); padding: 6px 4px } .btn.link:hover { text-decoration: underline }
 .btn.big { min-height: 50px; padding: 10px 24px; font-size: 1.05rem }
 .icon { display: inline-grid; place-items: center; width: 38px; height: 38px; border: 0; border-radius: var(--r); background: none; color: inherit; cursor: pointer; flex: none } .icon:hover { background: #0000000f }
-input:not([type=checkbox], [type=radio], [type=file]), select, textarea { width: 100%; min-height: 42px; padding: 8px 12px; border: 1px solid #aebbb4; border-radius: var(--r); background: #fff; color: inherit; font: inherit }
-textarea { resize: vertical } input::placeholder, textarea::placeholder { color: #75827b }
+input:not([type=checkbox], [type=radio], [type=file]), select, textarea { width: 100%; min-height: 42px; padding: 8px 12px; border: 1px solid #aebbb4; border-radius: var(--r); background: #fff; color: var(--text); font: inherit }
+textarea { resize: vertical } input::placeholder, textarea::placeholder { color: #616e67 }
 input[type=checkbox] { width: 18px; height: 18px; accent-color: var(--board); flex: none }
 .field { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; gap: 5px; align-content: start } .field > span:first-child, legend { font-weight: 600; font-size: .92rem }
 fieldset { border: 0; padding: 0; margin: 0; display: grid; gap: 8px } legend { padding: 0; margin-bottom: 6px }
@@ -50,7 +50,7 @@ fieldset { border: 0; padding: 0; margin: 0; display: grid; gap: 8px } legend { 
 .pager { display: flex; justify-content: center; align-items: center; gap: 10px; margin-top: 14px }
 progress { appearance: none; border: 0; height: 8px; width: 110px; border-radius: 4px; overflow: hidden; background: #dfe7e3 } progress::-webkit-progress-bar { background: #dfe7e3 } progress::-webkit-progress-value { background: var(--ink); border-radius: 4px } progress::-moz-progress-bar { background: var(--ink) }
 
-.modal { border: 0; padding: 0; border-radius: 12px; width: min(720px, calc(100vw - 24px)); max-height: calc(100dvh - 32px); color: inherit; box-shadow: 0 20px 60px #0f362c55 } .modal[open] { display: flex; flex-direction: column }
+.modal { border: 0; padding: 0; border-radius: 12px; width: min(720px, calc(100vw - 24px)); max-height: calc(100dvh - 32px); color: var(--text); box-shadow: 0 20px 60px #0f362c55 } .modal[open] { display: flex; flex-direction: column }
 .modal.small { width: min(440px, calc(100vw - 24px)) } .modal.wide { width: min(1120px, calc(100vw - 24px)) } .modal::backdrop { background: #0f2a2399 }
 .modal > header, .modal > footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 18px; border-bottom: 1px solid var(--line) } .modal > footer { border: 0; border-top: 1px solid var(--line); justify-content: flex-end; flex-wrap: wrap } .modal > footer .muted { margin-right: auto }
 .modal-body { padding: 18px; overflow: auto }
@@ -106,7 +106,7 @@ progress { appearance: none; border: 0; height: 8px; width: 110px; border-radius
 .hist > div:is(:hover, :focus)::after { content: attr(data-tip); position: absolute; bottom: 100%; background: var(--text); color: #fff; font-size: .85rem; padding: 6px 10px; border-radius: 6px; width: max-content; max-width: 220px; z-index: 2 }
 
 .drop { border: 1.5px dashed #8b9a92; border-radius: 10px; padding: 18px; display: grid; gap: 10px; justify-items: center; text-align: center; color: var(--board) } .drop p { color: var(--text) } .drop .actions { justify-content: center }
-.topic-map { display: grid; grid-template-columns: 1fr minmax(0, 1fr); gap: 10px; align-items: center } .raw { font-family: ui-monospace, Consolas, monospace; font-size: .9rem } .preview { align-self: start; min-width: 0 } .preview > div { min-width: 0 } .preview .between { margin: 0 } .is-saved .q { opacity: .55 }
+.topic-map { display: grid; grid-template-columns: 1fr minmax(0, 1fr); gap: 10px; align-items: center } .raw { font-family: ui-monospace, Consolas, monospace; font-size: .9rem } .preview { align-self: start; min-width: 0 } .preview > div { min-width: 0 } .preview .between { margin: 0 } .is-saved .q { background: var(--bg) }
 .topic-group { display: grid; gap: 6px; padding-bottom: 8px; border-bottom: 1px solid #e7edea } .lesson-map { padding-left: 18px } .lesson-map select { min-height: 36px; padding: 4px 8px }
 .bulk { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; padding: 8px 16px; margin-bottom: 8px; min-height: 58px } .assign { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; flex: 1 1 100% } .assign select { width: auto; max-width: 205px } .qlist li > input { margin-top: 4px } .qlist .picked-row { border-color: var(--board); background: #eef6f2 }
 .add-topic { display: flex; gap: 6px } .add-topic input { min-width: 0 }
