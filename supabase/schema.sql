@@ -160,6 +160,8 @@ create unique index if not exists lessons_name_idx on app.lessons(topic_id, lowe
 alter table app.lessons enable row level security;
 alter table app.questions add column if not exists lesson_id bigint references app.lessons(id) on delete set null;
 create index if not exists questions_lesson_idx on app.questions(lesson_id);
+-- Câu cắt từ đề PDF: cả câu và các phương án nằm trong ảnh. options chỉ là chữ cái A, B, C, D nên không được trộn phương án.
+alter table app.questions add column if not exists pic boolean not null default false;
 
 -- Quản trị viên xin chia sẻ câu của giáo viên: 'wait' = chờ giáo viên ra câu trả lời, 'no' = giáo viên không đồng ý
 alter table app.questions add column if not exists share_ask text check (share_ask in ('wait','no'));
@@ -383,7 +385,7 @@ create or replace function app.paper(a app.attempts, reveal boolean) returns jso
 language sql stable set search_path = app, pg_temp as $$
   select coalesce(jsonb_agg(
     jsonb_build_object(
-      'id', q.id, 'type', q.type, 'content', q.content, 'image', q.image,
+      'id', q.id, 'type', q.type, 'content', q.content, 'image', q.image, 'pic', q.pic,
       'options', (select coalesce(jsonb_agg(q.options -> (p.v::int) order by p.n), '[]')
                     from jsonb_array_elements_text(l.item->'o') with ordinality p(v,n)))
     || case when not reveal then '{}'::jsonb else jsonb_build_object(
@@ -501,6 +503,7 @@ begin
     end if;
   end if;
 
+  if (d->>'pic')::boolean and coalesce(d->>'image','') = '' then raise exception 'Câu cắt từ PDF cần có ảnh.'; end if;
   if sid is null then raise exception 'Chưa chọn môn học.'; end if;
   if tid is null then tid := topic_for(u, sid, g, d->>'topic');
   elsif not exists (select 1 from topics where id = tid and subject_id = sid and grade = g) then
@@ -512,10 +515,10 @@ begin
   end if;
 
   if v_id is null then
-    insert into questions(owner_id, subject_id, grade, topic_id, lesson_id, level, type, content, image, options, answer, explanation, shared)
+    insert into questions(owner_id, subject_id, grade, topic_id, lesson_id, level, type, content, image, options, answer, explanation, shared, pic)
     values (u.id, sid, g, tid, lid,
             coalesce((d->>'level')::int, 1), t, trim(d->>'content'), nullif(d->>'image',''), o, ans,
-            trim(coalesce(d->>'explanation','')), coalesce((d->>'shared')::boolean, false))
+            trim(coalesce(d->>'explanation','')), coalesce((d->>'shared')::boolean, false), coalesce((d->>'pic')::boolean, false))
     returning id into v_id;
   else
     select * into old from questions where id = v_id and (owner_id = u.id or u.role = 'admin') for update;
@@ -526,7 +529,7 @@ begin
     end if;
     update questions set subject_id = sid, grade = g, topic_id = tid, lesson_id = lid, level = coalesce((d->>'level')::int, 1), type = t,
       content = trim(d->>'content'), image = nullif(d->>'image',''), options = o, answer = ans,
-      explanation = trim(coalesce(d->>'explanation','')),
+      explanation = trim(coalesce(d->>'explanation','')), pic = coalesce((d->>'pic')::boolean, old.pic),
       -- Chỉ người ra câu mới quyết định được việc dùng chung; quản trị viên sửa hộ thì giữ nguyên
       shared = case when old.owner_id = u.id then coalesce((d->>'shared')::boolean, false) else old.shared end,
       share_ask = case when old.owner_id = u.id and (d->>'shared')::boolean then null else old.share_ask end
@@ -912,7 +915,7 @@ begin
     pg as (select f.* from f order by id desc limit 30 offset greatest(p_page,0) * 30)
     select jsonb_build_object('total', (select count(*) from f), 'asks', (select count(*) from questions where owner_id = u.id and share_ask = 'wait' and not archived), 'rows', coalesce((
       select jsonb_agg(jsonb_build_object('id', p.id, 'subject_id', p.subject_id, 'subject', sb.name, 'grade', p.grade,
-        'topic_id', p.topic_id, 'topic', topic_name(p.topic_id), 'lesson_id', p.lesson_id, 'lesson', lesson_name(p.lesson_id), 'level', p.level, 'type', p.type, 'content', p.content, 'image', p.image, 'options', p.options,
+        'topic_id', p.topic_id, 'topic', topic_name(p.topic_id), 'lesson_id', p.lesson_id, 'lesson', lesson_name(p.lesson_id), 'level', p.level, 'type', p.type, 'content', p.content, 'image', p.image, 'pic', p.pic, 'options', p.options,
         'answer', p.answer, 'explanation', p.explanation, 'shared', p.shared, 'owner', o.full_name,
         'mine', p.owner_id = u.id or u.role = 'admin', 'own', p.owner_id = u.id, 'share_ask', p.share_ask,
         'used', (select count(*) from exam_questions where question_id = p.id)) order by p.id desc)
@@ -1130,7 +1133,7 @@ begin
     select p.id, n.need, row_number() over (partition by p.topic_id, p.type, p.level order by case when p_fresh then p.used end, random()) r
       from pool(u, p_subject, p_grade, ex) p join blueprint_need(p_items) n on n.lesson_id is null and n.topic_id = p.topic_id and n.type = p.type and n.level = p.level
      where p.id <> all(a)) z where z.r <= z.need);
-  return jsonb_build_object('need', total, 'questions', (select coalesce(jsonb_agg(jsonb_build_object('id', q.id, 'type', q.type, 'content', q.content, 'image', q.image,
+  return jsonb_build_object('need', total, 'questions', (select coalesce(jsonb_agg(jsonb_build_object('id', q.id, 'type', q.type, 'content', q.content, 'image', q.image, 'pic', q.pic,
       'options', q.options, 'answer', q.answer, 'explanation', q.explanation, 'topic_id', q.topic_id, 'topic', topic_name(q.topic_id),
       'lesson_id', q.lesson_id, 'lesson', lesson_name(q.lesson_id), 'level', q.level) order by array_position(array['mcq','tf','short'], q.type), q.level, random()), '[]')
     from questions q where q.id = any(a || b)));
@@ -1166,7 +1169,7 @@ begin
         'n', (select count(*) from attempts where room_id = r.id)) order by r.id desc), '[]') from rooms r where r.exam_id = e.id),
     'class_ids', (select coalesce(jsonb_agg(class_id), '[]') from exam_classes where exam_id = e.id),
     'class_names', (select coalesce(jsonb_agg(c.name order by c.name), '[]') from exam_classes ec join classes c on c.id = ec.class_id where ec.exam_id = e.id),
-    'questions', (select coalesce(jsonb_agg(jsonb_build_object('id', q.id, 'type', q.type, 'content', q.content, 'image', q.image,
+    'questions', (select coalesce(jsonb_agg(jsonb_build_object('id', q.id, 'type', q.type, 'content', q.content, 'image', q.image, 'pic', q.pic,
         'options', q.options, 'answer', q.answer, 'explanation', q.explanation, 'topic_id', q.topic_id, 'topic', topic_name(q.topic_id), 'lesson_id', q.lesson_id, 'lesson', lesson_name(q.lesson_id), 'level', q.level) order by eq.position), '[]')
       from exam_questions eq join questions q on q.id = eq.question_id where eq.exam_id = e.id));
 end $$;
@@ -1540,7 +1543,7 @@ begin
   select jsonb_agg(jsonb_build_object('q', x.id, 'o', x.perm) order by x.part, x.k) into lay from (
     select q.id, array_position(array['mcq','tf','short'], q.type) part,
       case when e.shuffle_questions then random() else eq.position end k,
-      (select coalesce(jsonb_agg(i order by case when e.shuffle_options then random() else i end), '[]')
+      (select coalesce(jsonb_agg(i order by case when e.shuffle_options and not q.pic then random() else i end), '[]')
          from generate_series(0, jsonb_array_length(q.options) - 1) i) perm
     from exam_questions eq join questions q on q.id = eq.question_id where eq.exam_id = e.id) x;
 

@@ -81,6 +81,7 @@ Câu Đúng/Sai chấm theo thang của Bộ GD&ĐT: đúng 1, 2, 3, 4 ý đư�
 - Chống gian lận: trộn đề, mỗi học sinh một thiết bị, bắt buộc toàn màn hình, che đề và đếm khi chuyển tab hoặc ứng dụng, tự thu bài khi rời màn hình quá số lần giáo viên đặt, chặn sao chép và in. Trình duyệt không cho trang web khóa máy: iPhone, iPad không bắt buộc được toàn màn hình, và không phát hiện được điện thoại thứ hai hay tài liệu giấy. Vẫn cần giám thị.
 - Nhập từ Word (.docx) đọc được chữ, hình, công thức Equation, MathType và Equation 3.0, đáp án gạch chân hoặc tô đỏ. Không đọc được hình vẽ bằng Shapes, công thức hóa học vẽ bằng ChemDraw và tệp .doc cũ; hệ thống sẽ báo những câu này. Mỗi câu lưu một hình, nhiều hình được ghép làm một.
 - Nhập từ Excel (.xlsx) không đọc hình ảnh.
+- Ra đề từ PDF (**Đề thi > Ra đề từ PDF**): tối đa 40 trang. Web tự nhận “Câu 1”, “Question 1” hoặc “1.”, đề một hoặc hai cột; giáo viên kiểm tra vết cắt, nhập đáp án rồi tạo đề. Đề quét (chỉ có ảnh) phải tự bấm vào đầu từng câu. Phương án nằm trong ảnh nên giữ nguyên thứ tự, chỉ trộn được thứ tự câu. Đề ảnh nặng hơn đề chữ, khoảng vài trăm KB mỗi học sinh.
 - Ma trận đề: mỗi câu có một mức độ, kể cả câu Đúng/Sai (mức độ không tính riêng cho từng ý). Chưa có câu tự luận.
 
 ## Cấu trúc mã nguồn

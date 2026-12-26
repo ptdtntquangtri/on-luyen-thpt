@@ -1,8 +1,9 @@
-import { memo, useMemo } from 'react'
+import { memo, useMemo, useState } from 'react'
 import katex from 'katex'
-import { Bookmark, Check, X } from 'lucide-react'
+import { Bookmark, Check, X, ZoomIn } from 'lucide-react'
 import type { Answer, Answers, PaperQ } from '../lib/api'
 import { ABC, GUIDE, QTYPES, TYPES } from '../lib/util'
+import { Modal } from './ui'
 
 /** Văn bản có công thức LaTeX đặt giữa $...$ hoặc $$...$$ */
 export const MathText = memo(function MathText({ text }: { text: string }) {
@@ -15,6 +16,17 @@ export const MathText = memo(function MathText({ text }: { text: string }) {
   }), [text])
   return <span className="mt">{parts}</span>
 })
+
+/** Ảnh cắt từ đề PDF: hiện cỡ chữ gần như văn bản thường; điện thoại hẹp thì bấm để xem lớn */
+export function PicQuestion({ src, text, no }: { src: string; text: string; no: number }) {
+  const [w, setW] = useState(0), [small, setSmall] = useState(false), [zoom, setZoom] = useState(false)
+  const fit = (el: HTMLImageElement) => { const n = Math.round(el.naturalWidth / 1.5); setW(n); setSmall((el.parentElement?.clientWidth ?? n) < n * 0.8) }
+  return <div className="q-pic">
+    <img src={src} alt={text || `Nội dung câu ${no}`} style={w ? { width: w } : undefined} onLoad={(e) => fit(e.currentTarget)} />
+    {small && <button type="button" className="btn" onClick={() => setZoom(true)}><ZoomIn size={18} />Phóng to câu {no}</button>}
+    {zoom && <Modal wide title={`Câu ${no}`} onClose={() => setZoom(false)}><div className="q-zoom"><img src={src} alt={text || `Nội dung câu ${no}`} style={{ width: w }} /></div></Modal>}
+  </div>
+}
 
 /** Số thứ tự câu được đánh lại trong từng phần, như đề của Bộ GD&ĐT */
 export function numbering(qs: PaperQ[]) {
@@ -42,17 +54,17 @@ export const QuestionCard = memo(function QuestionCard({ q, no, value, onChange,
           </button>
         )}
       </div>
-      <div className="q-text"><MathText text={q.content} /></div>
-      {q.image && <img className="q-img" src={q.image} alt={`Hình minh họa câu ${no}`} />}
+      {q.pic && q.image ? <PicQuestion src={q.image} text={q.content} no={no} /> : <><div className="q-text"><MathText text={q.content} /></div>
+      {q.image && <img className="q-img" src={q.image} alt={`Hình minh họa câu ${no}`} />}</>}
 
       {q.type === 'mcq' && (
-        <div className="opts" role="radiogroup" aria-label={`Phương án câu ${no}`}>
+        <div className={'opts' + (q.pic ? ' pic' : '')} role="radiogroup" aria-label={`Phương án câu ${no}`}>
           {q.options.map((o, i) => {
             const on = value === i, good = review && (keyed ? q.answer === i : on && q.ratio === 1), bad = review && on && !good
             return (
               <label key={i} className={'opt' + (on ? ' on' : '') + (good ? ' good' : '') + (bad ? ' bad' : '')}>
                 <input type="radio" name={name} checked={on} disabled={lock} onChange={() => onChange?.(q.id, i)} />
-                <b className="bubble">{ABC[i]}</b><MathText text={o} />
+                <b className="bubble">{ABC[i]}</b>{!q.pic && <MathText text={o} />}
                 {good && <Check className="tick" size={18} aria-label="Đáp án đúng" />}{bad && <X className="tick" size={18} aria-label="Em chọn sai" />}
               </label>
             )
@@ -61,12 +73,12 @@ export const QuestionCard = memo(function QuestionCard({ q, no, value, onChange,
       )}
 
       {q.type === 'tf' && (
-        <div className="tf">
+        <div className={'tf' + (q.pic ? ' pic' : '')}>
           {q.options.map((o, i) => {
             const cur = (value as (boolean | null)[] | undefined)?.[i] ?? null
             return (
               <div className="tf-row" key={i} role="radiogroup" aria-label={`Ý ${'abcd'[i]}`}>
-                <span className="tf-label">{'abcd'[i]})</span><div className="tf-text"><MathText text={o} /></div>
+                <span className="tf-label">{'abcd'[i]})</span><div className="tf-text">{!q.pic && <MathText text={o} />}</div>
                 <div className="tf-pick">
                   {[true, false].map((v) => {
                     const on = cur === v, sure = review && (keyed || q.ratio === 1), good = sure && (keyed ? q.answer[i] === v : on), bad = sure && on && !good

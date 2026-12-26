@@ -178,7 +178,7 @@ export function Editor({ cat, init, onClose, onSaved }: { cat: Catalog; init: Pa
     const { ids } = await rpc('save_questions', { p_rows: [{ ...q, answer: q.type === 'short' ? q.answer.filter((s: string) => s.trim()) : q.answer }] })
     if (q.own !== false) saveMeta(q)
     toast('Đã lưu câu hỏi'); onSaved(ids[0])
-    if (again) setQ({ ...q, content: '', image: null, explanation: '', ...blank(q.type) }); else onClose()
+    if (again) setQ({ ...q, pic: false, content: '', image: null, explanation: '', ...blank(q.type) }); else onClose()
   })
   return (
     <Modal wide title={q.id ? 'Sửa câu hỏi' : 'Soạn câu hỏi'} onClose={onClose} footer={<>
@@ -187,26 +187,27 @@ export function Editor({ cat, init, onClose, onSaved }: { cat: Catalog; init: Pa
       <div className="editor">
         <div className="stack">
           <div className="seg" role="radiogroup" aria-label="Dạng câu hỏi">{QTYPES.map((t) => (
-            <label key={t} className={q.type === t ? 'on' : ''}><input type="radio" name="qtype" checked={q.type === t} onChange={() => set({ type: t, ...blank(t) })} />{TYPES[t].name}</label>))}</div>
+            <label key={t} className={q.type === t ? 'on' : ''}><input type="radio" name="qtype" checked={q.type === t} onChange={() => set({ type: t, ...blank(t), ...(q.pic && t !== 'short' ? { options: t === 'mcq' ? ['A', 'B', 'C', 'D'] : ['a', 'b', 'c', 'd'] } : {}) })} />{TYPES[t].name}</label>))}</div>
           <MetaFields cat={cat} v={q} set={set} foreign={q.own === false} />
-          <Field label="Nội dung câu hỏi" hint="Công thức đặt giữa hai dấu $, ví dụ $\frac{x+1}{2}$"><textarea rows={4} value={q.content} onChange={(e) => set({ content: e.target.value })} /></Field>
+          {q.pic && <p className="notice">Câu này cắt từ đề PDF: học sinh nhìn ảnh, phương án nằm trong ảnh. Chữ bên dưới chỉ dùng để tìm kiếm.</p>}
+          <Field label="Nội dung câu hỏi" hint={q.pic ? undefined : 'Công thức đặt giữa hai dấu $, ví dụ $\\frac{x+1}{2}$'}><textarea rows={4} value={q.content} onChange={(e) => set({ content: e.target.value })} /></Field>
           <div className="img-row">
             {q.image && <img src={q.image} alt="Hình của câu hỏi" />}
             <label className="btn"><ImagePlus size={18} />{q.image ? 'Đổi hình' : 'Thêm hình'}<input type="file" accept="image/*" hidden onChange={async (e) => {
               const f = e.target.files?.[0]; e.target.value = ''
               if (f) try { set({ image: await shrinkImage([f]) }) } catch (x) { toastError(x) } }} /></label>
-            {q.image && <button className="btn" onClick={() => set({ image: null })}>Bỏ hình</button>}
+            {q.image && !q.pic && <button className="btn" onClick={() => set({ image: null })}>Bỏ hình</button>}
           </div>
           {q.type === 'mcq' && <fieldset><legend>Phương án (chọn chữ cái của đáp án đúng)</legend>
             {q.options.map((o, i) => <div className="opt-edit" key={i}>
               <label className={'bubble' + (q.answer === i ? ' on' : '')} title="Đáp án đúng"><input type="radio" name="ans" checked={q.answer === i} onChange={() => set({ answer: i })} aria-label={`${ABC[i]} là đáp án đúng`} />{ABC[i]}</label>
-              <input value={o} aria-label={`Phương án ${ABC[i]}`} onChange={(e) => opt(i, e.target.value)} />
-              {q.options.length > 2 && <button className="icon" aria-label={`Bỏ phương án ${ABC[i]}`} onClick={() => set({ options: q.options.filter((_, k) => k !== i), answer: q.answer === i ? null : q.answer > i ? q.answer - 1 : q.answer })}><X size={16} /></button>}
+              <input value={o} disabled={q.pic} aria-label={`Phương án ${ABC[i]}`} onChange={(e) => opt(i, e.target.value)} />
+              {q.options.length > 2 && !q.pic && <button className="icon" aria-label={`Bỏ phương án ${ABC[i]}`} onClick={() => set({ options: q.options.filter((_, k) => k !== i), answer: q.answer === i ? null : q.answer > i ? q.answer - 1 : q.answer })}><X size={16} /></button>}
             </div>)}
-            {q.options.length < 6 && <button className="btn link" onClick={() => set({ options: [...q.options, ''] })}><Plus size={16} />Thêm phương án</button>}
+            {q.options.length < 6 && !q.pic && <button className="btn link" onClick={() => set({ options: [...q.options, ''] })}><Plus size={16} />Thêm phương án</button>}
           </fieldset>}
           {q.type === 'tf' && <fieldset><legend>Bốn ý và đáp án từng ý</legend>
-            {q.options.map((o, i) => <div className="opt-edit" key={i}><b>{'abcd'[i]})</b><input value={o} aria-label={`Ý ${'abcd'[i]}`} onChange={(e) => opt(i, e.target.value)} />
+            {q.options.map((o, i) => <div className="opt-edit" key={i}><b>{'abcd'[i]})</b><input value={o} disabled={q.pic} aria-label={`Ý ${'abcd'[i]}`} onChange={(e) => opt(i, e.target.value)} />
               <div className="tf-pick">{[true, false].map((v) => <label key={String(v)} className={'pill' + (q.answer[i] === v ? ' on' : '')}><input type="radio" name={`tf${i}`} checked={q.answer[i] === v}
                 onChange={() => set({ answer: q.answer.map((x: any, k: number) => (k === i ? v : x)) })} />{v ? 'Đúng' : 'Sai'}</label>)}</div></div>)}
           </fieldset>}

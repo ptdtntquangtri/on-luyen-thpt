@@ -4,6 +4,7 @@ import { spawn } from 'node:child_process'
 import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { createDb } from './db.mjs'
+import { analyse, cuts, gaps, quick } from '../src/lib/pdfcut.ts'
 
 // Hai phần độc lập (mỗi phần một cơ sở dữ liệu riêng) chạy song song cho nhanh.
 const PART = process.argv[2]
@@ -87,6 +88,37 @@ await test('từ chối câu hỏi thiếu đáp án', async () => {
   await fails(rpc('save_questions', { p_token: gv, p_rows: [{ ...Q[2], answer: [true] }] }), /4 ý/)
   await fails(rpc('save_questions', { p_token: gv, p_rows: [{ ...Q[3], answer: [] }] }), /đáp án/)
   await fails(rpc('save_questions', { p_token: gv, p_rows: [Q[0], { ...Q[0], content: '' }] }), /Câu 2/)
+})
+await test('đề PDF: nhận ra từng câu, dữ kiện chung, phần, hai cột', async () => {
+  const L = (s, y, x = 60, w = s.length * 5) => ({ str: s, x, y, w, h: 12 }), page = (...items) => ({ w: 595, h: 842, items })
+  const abcd = (y, x = 60) => ['A. 1', 'B. 2', 'C. 3', 'D. 4'].map((s, i) => L(s, y, x + i * 55))
+  const one = analyse([
+    page(L('PHẦN I. Câu trắc nghiệm nhiều phương án lựa chọn', 80), L('Câu 1. Theo kết quả của', 110), L('Câu 7 trong sách, chọn ý đúng', 126), ...abcd(142), L('Sử dụng thông tin sau cho câu 2 và câu 3: vật nặng 1 kg', 170), L('Câu 2: Tính cơ năng', 190), ...abcd(206), L('Trang 1/2 - Mã đề 101', 815)),
+    page(...['Câu 3. Tính chu kỳ'].map((s) => L(s, 80)), ...abcd(96), L('PHẦN II. Câu trắc nghiệm đúng sai', 130), L('Câu 1. Xét các phát biểu', 150), ...'abcd'.split('').map((c, i) => L(c + ') ý', 170 + i * 16)), L('PHẦN III. Câu trắc nghiệm trả lời ngắn', 260), L('Câu 1. Bằng bao nhiêu?', 280), L('----- HẾT -----', 310), L('ĐÁP ÁN', 330), L('Câu 1. A', 350), L('Trang 2/2 - Mã đề 101', 815)),
+  ]), c = cuts(one.pages, one.marks)
+  assert.deepEqual(c.map((x) => x.type), ['mcq', 'mcq', 'mcq', 'tf', 'short'])
+  assert.match(c[0].text, /Câu 7 trong sách/); assert.deepEqual(gaps(one.marks), [])
+  for (const i of [1, 2]) { assert.match(c[i].text, /vật nặng 1 kg/); assert.equal(c[i].parts.length, 2) }
+  assert.ok(c.every((x) => !/Mã đề|HẾT/.test(x.text)))
+  const two = analyse([page(...[1, 2, 3].flatMap((n) => [L(`Câu ${n}. Hỏi ${n}`, n * 100, 40), ...abcd(n * 100 + 16, 40)]), ...[4, 5, 7].flatMap((n, i) => [L(`Câu ${n}. Hỏi ${n}`, 100 + i * 100, 320), ...abcd(116 + i * 100, 320)]))])
+  assert.equal(two.pages[0].cols, 2); assert.deepEqual(two.marks.map((m) => m.no), [1, 2, 3, 4, 5, 7]); assert.equal(gaps(two.marks).length, 1)
+  const jump = analyse([page(L('Câu 1. Xem lại', 100), L('Câu 4. ở đề trước', 116), ...[2, 3, 4].map((n) => L(`Câu ${n}. Hỏi`, 100 + n * 50)))])
+  assert.deepEqual(jump.marks.map((m) => [m.no, Math.round(m.y)]), [[1, 88], [2, 188], [3, 238], [4, 288]])
+  assert.doesNotMatch(cuts(two.pages, two.marks)[0].text, /Hỏi 4/)
+  assert.equal(analyse([page(...[1, 2, 3].map((n) => L(`${n}. Which word`, n * 80)))]).marks.length, 3)
+  assert.deepEqual([...quick('mcq', 'abc 5D')], [[0, 0], [1, 1], [2, 2], [4, 3]])
+  assert.deepEqual([...quick('tf', 'ĐSĐS, 3: ddss')], [[0, [true, false, true, false]], [2, [true, true, false, false]]])
+  assert.deepEqual([...quick('short', '2,5; ; -3')], [[0, ['2,5']], [2, ['-3']]])
+})
+await test('câu cắt từ PDF: phải có ảnh, không trộn phương án, sửa vẫn giữ', async () => {
+  const image = 'data:image/png;base64,iVBORw0KGgo=', pic = { ...Q[0], options: ['A', 'B', 'C', 'D'], answer: 2, image, pic: true }
+  await fails(rpc('save_questions', { p_token: gv, p_rows: [{ ...pic, image: null }] }), /cần có ảnh/)
+  const { ids: qs } = await rpc('save_questions', { p_token: gv, p_rows: Array.from({ length: 12 }, (_, i) => ({ ...pic, content: 'pdf' + i })) })
+  const e = await mkExam({ question_ids: qs, shuffle_options: true }), s = await login('hs8'), a = await rpc('start_attempt', { p_token: s, p_code: e.code })
+  assert.equal(a.questions.length, 12)
+  for (const q of a.questions) { assert.equal(q.pic, true); assert.equal(q.options.map((o) => o.text ?? o).join(''), 'ABCD') }
+  await rpc('save_questions', { p_token: gv, p_rows: [{ ...pic, id: qs[0], content: 'pdf sửa', pic: undefined }] })
+  assert.equal((await rpc('get_exam', { p_token: gv, p_id: e.id })).questions.find((q) => q.id === qs[0]).pic, true)
 })
 const ex = await mkExam({ pts_mcq: 0.25, pts_tf: 1, pts_short: 0.5 }) // tổng 2 điểm, quy về thang 10
 await test('giáo viên khác không xem/sửa được đề và câu hỏi riêng', async () => {

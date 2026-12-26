@@ -16,6 +16,7 @@ const Blueprints = lazy(() => import('./pages/Blueprints'))
 const BlueprintEditor = lazy(() => import('./pages/Blueprints').then((m) => ({ default: m.BlueprintEditor })))
 const Exams = lazy(() => import('./pages/Exams'))
 const ExamEditor = lazy(() => import('./pages/ExamEditor'))
+const PdfExam = lazy(() => import('./pages/PdfExam'))
 const ExamDetail = lazy(() => import('./pages/ExamDetail'))
 const Live = lazy(() => import('./pages/Live'))
 const Users = lazy(() => import('./pages/Users'))
@@ -77,6 +78,7 @@ export default function App() {
               <Route path="/ma-tran/:id" element={<BlueprintEditor />} />
               <Route path="/de-thi" element={<Exams />} />
               <Route path="/de-thi/moi" element={<ExamEditor key="new" />} />
+              <Route path="/de-thi/pdf" element={<PdfExam />} />
               <Route path="/de-thi/:id" element={<ExamDetail />} />
               <Route path="/de-thi/:id/sua" element={<ExamEditor />} />
               <Route path="/ket-qua/:id" element={<Result />} />
