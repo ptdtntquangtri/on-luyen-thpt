@@ -1,16 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
-import { CloudOff, CloudUpload, Cloud, ListChecks } from 'lucide-react'
+import { CloudOff, CloudUpload, Cloud, DoorOpen, ListChecks, LogIn, LogOut } from 'lucide-react'
 import { ApiError, rpc, type Answer, type Answers, type PaperQ } from '../lib/api'
 import { clock } from '../lib/util'
 import { AnswerSheet, isDone, Paper } from '../components/question'
-import { ask, Failed, Loading, Modal, toast, toastError } from '../components/ui'
+import { ask, Failed, Loading, Modal, toast, toastError, useBusy } from '../components/ui'
 import { exitFull, Guard } from '../components/guard'
 
-interface Attempt { id: string; title: string; subject: string; started_at: string; deadline: string; server_now: string; submitted: boolean; answers: Answers; blur_count: number; guard?: boolean; max_leaves?: number; questions: PaperQ[] }
+interface Attempt { id: string; title: string; subject: string; started_at: string; deadline: string; server_now: string; submitted: boolean; answers: Answers; blur_count: number; guard?: boolean; max_leaves?: number; room?: boolean; back?: number; questions: PaperQ[] }
 /** Đề vừa nhận khi bấm "Bắt đầu", chuyển thẳng sang trang làm bài để khỏi tải lần hai */
 export const handoff: { attempt: Attempt | null } = { attempt: null }
-type Sync ='saved' | 'saving' | 'dirty' | 'offline'
+type Sync = 'saved' | 'saving' | 'dirty' | 'offline'
 
 const canon = (a: Answers) => JSON.stringify(Object.keys(a).sort().map((k) => [k, a[k]]))
 const key = (id: string) => `onluyen.bai.${id}`
@@ -26,26 +26,73 @@ function restore(id: string, server: Answers): Answers {
 /** Số lần rời màn hình ghi trên máy, phòng khi trang bị tắt trước lúc kịp gửi đi */
 const savedBlur = (id: string) => { try { return Number(JSON.parse(localStorage.getItem(key(id)) ?? 'null')?.blur) || 0 } catch { return 0 } }
 
+/** Đang ở ngoài phòng thi trực tiếp: phải xin và được thầy cô cho phép mới vào lại */
+interface Outside { title: string; deadline: string; server_now: string; forced?: boolean; asked?: boolean; denied?: boolean }
+const newKey = () => Array.from({ length: 4 }, () => Math.random().toString(36).slice(2, 8)).join('-')
+
 export default function Take() {
   const { id = '' } = useParams()
-  const [a, setA] = useState<Attempt | null>(null), [err, setErr] = useState(''), nav = useNavigate()
+  const [a, setA] = useState<Attempt | null>(null), [out, setOut] = useState<Outside | null>(null), [err, setErr] = useState(''), nav = useNavigate()
+  const page = useRef(newKey()) // khóa của lần mở trang này; tải lại trang là khóa khác, máy chủ biết em đã ra ngoài
+  const enter = useCallback((full: boolean, retries = 0) => rpc('enter_attempt', { p_id: id, p_key: page.current, p_full: full, p_blur: savedBlur(id) }, { retries }), [id])
+  const take = useCallback((d: any) => {
+    if (d.out) { setA(null); setOut(d) }
+    else if (d.submitted) { localStorage.removeItem(key(id)); nav(`/ket-qua/${id}`, { replace: true }) }
+    else { setOut(null); setA(d) }
+  }, [id])
   const load = useCallback(async () => {
     setErr('')
     try {
-      const given = handoff.attempt?.id === id ? handoff.attempt : null
+      const given = handoff.attempt?.id === id && handoff.attempt.questions ? handoff.attempt : null
       handoff.attempt = null
-      const d = given ?? await rpc<Attempt>('get_attempt', { p_id: id }, { retries: 5 })
-      if (d.submitted) { localStorage.removeItem(key(id)); return nav(`/ket-qua/${id}`, { replace: true }) }
-      setA(d)
+      if (!given) return take(await enter(true, 5))
+      const d = given.room ? await enter(false, 5) : null
+      take(d?.out || d?.submitted ? d : given)
     } catch (e) { setErr((e as Error).message) }
   }, [id])
   useEffect(() => { load() }, [load])
+  const leave = useCallback((x: Outside) => { page.current = newKey(); setA(null); setOut(x) }, [])
   if (err) return <main className="center"><Failed error={err} retry={load} /></main>
+  if (out) return <Out id={id} x={out} poll={async () => take(await enter(true))} />
   if (!a) return <main className="center"><Loading /></main>
-  return <Room a={a} />
+  return <Room a={a} ping={() => enter(false)} onOut={leave} />
 }
 
-function Room({ a }: { a: Attempt }) {
+const WHY = ['Mất mạng', 'Mất điện, hết pin', 'Máy bị treo, tự tắt', 'Bấm nhầm, lỡ thoát ra']
+function Out({ id, x, poll }: { id: string; x: Outside; poll: () => Promise<void> }) {
+  const [why, setWhy] = useState(''), [off, setOff] = useState(false), [sent, setSent] = useState(false), [busy, run] = useBusy(), nav = useNavigate()
+  const asked = sent || x.asked, fn = useRef(poll); fn.current = poll
+  const [end] = useState(() => +new Date(x.deadline) - (+new Date(x.server_now) - Date.now())), [left, setLeft] = useState(() => (end - Date.now()) / 1000)
+  useEffect(() => {
+    exitFull()
+    let t = 0, stop = false
+    const loop = async () => {
+      try { await fn.current(); if (!stop) setOff(false) } catch (e) { if (!stop) setOff(!!(e as ApiError).offline) }
+      if (!stop) t = window.setTimeout(loop, 2000 + Math.random() * 1000)
+    }
+    loop()
+    const c = setInterval(() => setLeft((end - Date.now()) / 1000), 500)
+    return () => { stop = true; clearTimeout(t); clearInterval(c) }
+  }, [])
+  const send = () => run(async () => { await rpc('ask_return', { p_id: id, p_why: why }, { retries: 3 }); setSent(true); setTimeout(() => setSent(false), 6000) }) // sau đó theo trạng thái máy chủ
+  return (
+    <main className="center"><article className="intro waiting out">
+      <DoorOpen size={44} />
+      <h1>{x.forced ? 'Bài của em đã được thu' : 'Em đang ở ngoài phòng thi'}</h1>
+      <p>{x.title} · còn lại <b>{clock(left)}</b>, đồng hồ vẫn chạy.</p>
+      {off && <p className="notice" role="status">Mất mạng, đang kết nối lại. Bài đã làm vẫn được giữ.</p>}
+      {asked ? <div className="wait-box" role="status"><Loading /><h2>Đã gửi yêu cầu</h2><p>Em chờ thầy cô cho phép. Bài sẽ tự mở lại, em không cần tải lại trang.</p></div> : <>
+        {x.denied && <p className="notice" role="status">Thầy cô chưa cho vào lại. Em hãy trình bày trực tiếp với thầy cô, rồi xin lại nếu được đồng ý.</p>}
+        <p>{x.forced ? 'Bài được thu vì rời màn hình quá số lần cho phép. Nếu do sự cố máy hoặc mạng, em có thể xin vào làm lại.' : 'Các câu đã làm vẫn còn. Muốn vào làm tiếp, em cần được thầy cô cho phép.'}</p>
+        <fieldset className="why"><legend>Em ra ngoài vì sao?</legend>{WHY.map((w) => <label key={w} className="check"><input type="radio" name="why" checked={why === w} onChange={() => setWhy(w)} />{w}</label>)}</fieldset>
+        <button className="btn primary big" disabled={busy || !why || off} onClick={send}><LogIn size={20} />Xin vào làm lại</button>
+      </>}
+      <button className="btn link" onClick={() => nav(x.forced ? `/ket-qua/${id}` : '/')}>{x.forced ? 'Xem bài đã thu' : 'Về trang chính'}</button>
+    </article></main>
+  )
+}
+
+function Room({ a, ping, onOut }: { a: Attempt; ping: () => Promise<any>; onOut: (x: Outside) => void }) {
   const nav = useNavigate()
   const first = useMemo(() => restore(a.id, a.answers), [a])
   const [answers, setAnswers] = useState<Answers>(first)
@@ -63,7 +110,7 @@ function Room({ a }: { a: Attempt }) {
   const offset = useMemo(() => +new Date(a.server_now) - Date.now(), [a]) // lệch giờ giữa máy học sinh và máy chủ
   const deadline = +new Date(a.deadline)
 
-  const cur = useRef(first), base = useRef(canon(a.answers)), blur = useRef(Math.max(a.blur_count, savedBlur(a.id)))
+  const cur = useRef(first), base = useRef(canon(a.answers)), blur = useRef(a.back ? a.blur_count : Math.max(a.blur_count, savedBlur(a.id))) // được cho vào lại thì đếm lại từ đầu
   const dirty = useRef(false), flying = useRef(false), timer = useRef(0), ended = useRef(false)
 
   const guard = !!a.guard, max = a.max_leaves ?? 0
@@ -113,6 +160,29 @@ function Room({ a }: { a: Attempt }) {
   }, [a.id, schedule])
   const flag = useCallback((qid: number) => setFlags((f) => { const n = new Set(f); n.has(qid) ? n.delete(qid) : n.add(qid); return n }), [])
 
+  // Thi trực tiếp: báo "vẫn ở trong phòng" đều đặn; máy chủ trả lời nếu bài đã bị thu hoặc em đã mở bài ở trang khác
+  useEffect(() => {
+    if (!a.room) return
+    let t = 0, stop = false
+    const beat = async () => {
+      try {
+        const d = await ping(); if (stop || ended.current) return
+        if (d.submitted) return finish()
+        if (d.out) { keep(); ended.current = true; return onOut(d) }
+        if (!dirty.current && !flying.current) setSync('saved')
+      } catch (e) { if (!stop && (e as ApiError).offline) setSync('offline') }
+      if (!stop) t = window.setTimeout(beat, 8000 + Math.random() * 3000)
+    }
+    t = window.setTimeout(beat, 4000 + Math.random() * 4000)
+    return () => { stop = true; clearTimeout(t) }
+  }, [])
+  const goOut = async () => {
+    if (!await ask('Thoát ra khỏi phòng thi?', 'Chỉ dùng khi máy hoặc mạng gặp sự cố. Câu đã làm được giữ lại, nhưng đồng hồ vẫn chạy và em phải được thầy cô cho phép mới vào làm lại.', 'Thoát ra', true) || ended.current) return
+    keep(); ended.current = true; clearTimeout(timer.current)
+    rpc('save_answers', { p_id: a.id, p_answers: cur.current, p_blur: blur.current }).catch(() => {}) // mất mạng thì bản trên máy vẫn còn
+    onOut({ title: a.title, deadline: a.deadline, server_now: new Date(Date.now() + offset).toISOString() })
+  }
+
   const submit = useCallback(async () => {
     ended.current = true; clearTimeout(timer.current); setEnding('sending')
     try {
@@ -160,6 +230,7 @@ function Room({ a }: { a: Attempt }) {
         <Timer start={+new Date(a.started_at)} deadline={deadline} offset={offset} onEnd={submit} stop={!!ending} />
         <button className="btn chalk" onClick={confirm} disabled={!!ending}>Nộp bài</button>
         <button className="sheet-open" onClick={() => setSheet(true)}><ListChecks size={20} />Phiếu trả lời {done}/{total}</button>
+        {a.room && <button className="go-out" onClick={goOut} disabled={!!ending}><LogOut size={18} />Thoát ra</button>}
         <div className="bar-progress" style={{ transform: `scaleX(${done / total})` }} />
       </header>
       <main className="exam-grid">

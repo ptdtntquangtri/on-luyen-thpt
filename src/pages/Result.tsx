@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { useNavigate, useParams } from 'react-router-dom'
+import { Link, useNavigate, useParams } from 'react-router-dom'
 import { ArrowLeft } from 'lucide-react'
 import { rpc, type Answers, type PaperQ } from '../lib/api'
 import { fmtScore, fmtTime, TYPES } from '../lib/util'
@@ -30,7 +30,7 @@ export default function Result() {
           <h1>{r.title}</h1>
           <p className="muted">{r.subject} · {r.student}{r.class && ` · ${r.class}`} · lần {r.no}</p>
           <p>Đã nộp lúc {fmtTime(r.submitted_at)}, trả lời {r.answered}/{r.total} câu, làm trong {Math.max(1, Math.round((+new Date(r.submitted_at) - +new Date(r.started_at)) / 60000))} phút.</p>
-          {r.forced && <p className="notice">Bài được thu tự động vì rời màn hình {r.blur_count} lần.</p>}
+          {r.forced && <p className="notice">Bài được thu tự động vì rời màn hình {r.blur_count} lần.{r.hold && <> Nếu do sự cố máy hoặc mạng, em có thể xin thầy cô cho vào làm lại. <Link className="btn primary ask-back" to={`/bai/${id}`}>Xin vào làm lại</Link></>}</p>}
           {qs && <p className="tally"><span className="mark right">{n.right} câu đúng</span>{n.part > 0 && <span className="mark part">{n.part} câu đúng một phần</span>}<span className="mark wrong">{n.wrong} câu sai</span>{n.blank > 0 && <span className="mark">{n.blank} câu bỏ trống</span>}</p>}
           {student && score != null && <p><b>{praise(score)}</b></p>}
         </div>
@@ -39,7 +39,7 @@ export default function Result() {
           return <li key={p.type}><span>{TYPES[p.type].name}</span><progress max={100} value={pct} aria-label={TYPES[p.type].name} /><b>{pct}%</b></li>
         })}</ul>}
       </section>
-      {!qs ? <Empty title="Bài này không mở chi tiết">Thầy cô không công bố câu đúng, câu sai của bài này.</Empty> : (
+      {!qs && r.hold ? <Empty title="Lượt thi đang diễn ra">Điểm và câu đúng, câu sai của em sẽ hiện ở đây sau khi thầy cô công bố kết quả.</Empty> : !qs ? <Empty title="Bài này không mở chi tiết">Thầy cô không công bố câu đúng, câu sai của bài này.</Empty> : (
         // Lọc câu sai bằng CSS để giữ nguyên số thứ tự câu
         <div className={'exam-grid' + (only ? ' only-wrong' : '')}>
           <div>

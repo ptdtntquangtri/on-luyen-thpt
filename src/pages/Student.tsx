@@ -89,6 +89,7 @@ function WaitRoom({ e, busy, start, reload }: { e: any; busy: boolean; start: ()
       <ul className="plain">
         <li>Thời gian làm bài: {e.duration_min} phút, cả lớp bắt đầu và kết thúc cùng lúc.</li>
         <li>Điểm của em hiện trên màn hình lớp ngay khi nộp. Bằng điểm thì bạn nộp sớm hơn xếp trên.</li>
+        <li>Nếu mất mạng, tắt máy hay lỡ thoát ra, em mở lại bài rồi bấm xin vào làm lại. Thầy cô cho phép thì em làm tiếp, câu đã làm vẫn còn.</li>
         {e.guard && <li>Bài có giám sát: không chuyển tab, không mở ứng dụng khác{e.max_leaves > 0 && <>. Rời màn hình đến <b>lần thứ {e.max_leaves}</b> thì bài tự nộp</>}.</li>}
       </ul>
     </article>
@@ -126,7 +127,7 @@ export function ExamIntro() {
       <h2>Trước khi bắt đầu</h2>
       <ul className="plain">
         <li>Đồng hồ chạy ngay khi em bấm bắt đầu và không dừng lại khi thoát ra.</li>
-        <li>Bài làm được lưu tự động. Nếu mất mạng hay tắt máy, em đăng nhập lại để làm tiếp.</li>
+        <li>Bài làm được lưu tự động. {e.room ? 'Nếu mất mạng, tắt máy hay lỡ thoát ra, em mở lại bài rồi bấm xin vào làm lại, thầy cô cho phép thì làm tiếp.' : 'Nếu mất mạng hay tắt máy, em đăng nhập lại để làm tiếp.'}</li>
         <li>Hết giờ, hệ thống tự nộp bài.{!e.guard && ' Số lần rời khỏi trang được báo cho thầy cô.'}</li>
         <li>Kết quả: {SHOW[e.show_result].toLowerCase()}.</li>
       </ul>
@@ -136,7 +137,7 @@ export function ExamIntro() {
           <li>{e.max_leaves > 0 ? <>Rời màn hình đến <b>lần thứ {e.max_leaves}</b> thì bài tự nộp ngay.</> : 'Mọi lần rời màn hình đều được báo cho thầy cô.'}</li>
           <li>Trước khi bắt đầu: tắt thông báo, đóng ứng dụng khác, cắm sạc nếu pin yếu. Không sao chép, dán được trong lúc làm bài.</li>
         </ul></section>}
-      {block ? <><p className="notice">{block}</p><button className="btn" onClick={reload}>Kiểm tra lại</button></>
+      {block ? <><p className="notice">{e.back ? 'Bài của em đã bị thu vì rời màn hình quá số lần. Nếu do sự cố máy hoặc mạng, em có thể xin vào làm lại.' : block}</p>{e.back && <Link className="btn primary big" to={`/bai/${e.back}`}>Xin vào làm lại</Link>}<button className="btn" onClick={reload}>Kiểm tra lại</button></>
         : <button className="btn primary big" disabled={busy} onClick={start}>{busy ? 'Đang mở đề…' : e.open_attempt ? 'Làm tiếp bài đang dở' : 'Bắt đầu làm bài'}</button>}
     </article>
   )

@@ -344,6 +344,30 @@ await test('thi trực tiếp: phòng chờ, bắt đầu cùng lúc, xếp hạ
   const r3 = await run(), p3 = await go(a); await rpc('set_exam_status', { p_token: gv, p_id: o.id, p_status: 'closed' }); s = await st(r3); assert.equal(s.state, 'done'); assert.ok(s.members[0].submitted_at); assert.equal(s.members[0].attempt, p3.id); assert.equal((await rpc('get_exam', { p_token: gv, p_id: o.id })).rooms.length, 2)
   await rpc('delete_exam', { p_token: gv, p_id: id }); await rpc('delete_exam', { p_token: gv, p_id: o.id })
 })
+await test('thi trực tiếp: ra khỏi phòng thì phải xin, giáo viên cho phép mới vào làm lại', async () => {
+  const e = await mkExam({ guard: true, max_leaves: 2, show_result: 'review' }), [a, b, c] = [await login('hs3'), await login('hs4'), await login('hs5')]
+  const r = (await rpc('open_room', { p_token: gv, p_exam: e.id })).id; for (const t of [a, b, c]) await rpc('join_room', { p_token: t, p_code: e.code }); await rpc('start_room', { p_token: gv, p_room: r })
+  const begin = (t) => rpc('start_attempt', { p_token: t, p_code: e.code }), enter = (t, p, k, x = {}) => rpc('enter_attempt', { p_token: t, p_id: p.id, p_key: k, ...x }), askBack = (t, p, w) => rpc('ask_return', { p_token: t, p_id: p.id, p_why: w }), reply = (ok, x, t = gv) => rpc('answer_return', { p_token: t, p_room: r, p_ok: ok, p_ids: x })
+  const mem = async (n) => (await rpc('room_state', { p_token: gv, p_room: r })).members.find((m) => m.name === n)
+  const pa = await begin(a), pb = await begin(b); await begin(c); assert.equal(pa.room, true); assert.equal((await enter(a, pa, 'trang-so-1')).questions.length, pa.questions.length); assert.deepEqual(await enter(a, pa, 'trang-so-1', { p_full: false }), { submitted: false })
+  await rpc('save_answers', { p_token: a, p_id: pa.id, p_answers: solve(pa, 1) })
+  // Mở lại bằng trang khác: không đường nào lấy được đề khi chưa được phép
+  const o = await enter(a, pa, 'trang-so-2', { p_blur: 1 }); assert.equal(o.out, true); assert.equal(o.asked, false); assert.ok(!('questions' in o)); assert.equal((await begin(a)).questions, null); assert.equal((await rpc('get_attempt', { p_token: a, p_id: pa.id })).questions, null); assert.equal((await enter(a, pa, 'trang-so-1')).out, true)
+  let m = await mem('hs3'); assert.deepEqual([m.out, m.ask, m.blur], [true, null, 1]); assert.equal((await reply(true, null)).count, 0)
+  await fails(enter(b, pa, 'trang-so-9'), /Không tìm thấy/); await fails(askBack(b, pa, 'x'), /Không tìm thấy/)
+  await askBack(a, pa, 'Mất mạng'); m = await mem('hs3'); assert.equal(m.why, 'Mất mạng'); assert.ok(m.ask); assert.equal((await enter(a, pa, 'trang-so-2')).asked, true)
+  await fails(reply(true, null, gv2), /Không tìm thấy/); await assert.rejects(reply(true, null, a), (x) => x.code === 'PT403')
+  await reply(false, [pa.id]); let q = await enter(a, pa, 'trang-so-2'); assert.deepEqual([q.out, q.asked, q.denied], [true, false, true])
+  await askBack(a, pa, 'Mất điện'); assert.equal((await reply(true, [pa.id])).count, 1); q = await enter(a, pa, 'trang-so-2', { p_blur: 1 }); assert.equal(q.questions.length, pa.questions.length); assert.deepEqual(q.answers, solve(pa, 1)); assert.deepEqual([q.back, q.blur_count], [1, 0]); assert.equal(q.deadline, pa.deadline); assert.equal((await enter(a, pa, 'trang-so-3')).out, true)
+  // Bị thu do rời màn hình: chưa lộ câu đúng sai, xin được thì làm tiếp; tự nộp thì không xin được
+  await enter(b, pb, 'trang-hs4-1'); assert.equal((await rpc('save_answers', { p_token: b, p_id: pb.id, p_answers: solve(pb, 1), p_blur: 2 })).submitted, true)
+  let v = await rpc('get_review', { p_token: b, p_id: pb.id }); assert.deepEqual([v.hold, v.score, v.questions, v.full], [true, null, null, false]); assert.equal((await rpc('exam_info', { p_token: b, p_code: e.code })).back, pb.id); assert.ok((await rpc('get_review', { p_token: gv, p_id: pb.id })).questions)
+  assert.equal((await enter(b, pb, 'trang-hs4-2')).forced, true); await askBack(b, pb, 'Máy treo'); await askBack(a, pa, 'Mất mạng'); assert.equal((await reply(true, null)).count, 2); m = await mem('hs4'); assert.deepEqual([m.submitted_at, m.score, m.forced, m.back], [null, null, false, 1])
+  q = await enter(b, pb, 'trang-hs4-2'); assert.deepEqual(q.answers, solve(pb, 1)); await rpc('submit_attempt', { p_token: b, p_id: pb.id, p_answers: solve(pb) }); await fails(askBack(b, pb, 'x'), /đã nộp bài/); assert.equal((await reply(true, [pb.id])).count, 0); assert.equal((await enter(b, pb, 'trang-hs4-3')).submitted, true); assert.equal(Number((await rpc('get_review', { p_token: b, p_id: pb.id })).score), 10)
+  // Mất kết nối; hết giờ khi đang ở ngoài; lượt thi xong thì không cho vào nữa
+  await enter(a, pa, 'trang-so-3'); await db.query(`update app.room_members set seen_at = now() - interval '30 seconds' where room_id = ${r}`); assert.equal((await mem('hs3')).lost, true); await enter(a, pa, 'trang-so-3', { p_full: false }); assert.equal((await mem('hs3')).lost, false)
+  await enter(a, pa, 'trang-so-4'); await askBack(a, pa, ''); await rpc('end_room', { p_token: gv, p_room: r }); m = await mem('hs3'); assert.ok(m.submitted_at && m.score > 0); await fails(reply(true, null), /hết giờ/); await fails(askBack(a, pa, ''), /đã kết thúc/); assert.equal((await enter(a, pa, 'trang-so-4')).submitted, true); await rpc('delete_exam', { p_token: gv, p_id: e.id })
+})
 await test('chế độ "không công bố điểm" không lộ điểm', async () => {
   const e = await mkExam({ show_result: 'none' }), s = await login('hs7'), a = await rpc('start_attempt', { p_token: s, p_code: e.code })
   await rpc('submit_attempt', { p_token: s, p_id: a.id, p_answers: solve(a) })

@@ -36,6 +36,8 @@ export const sound = {
   tick: () => play(() => tone(880, 0, 0.09, 'square', 0.07)),
   /** Có em nộp bài */
   submit: () => play(() => { tone(784, 0, 0.16, 'sine', 0.2); tone(1175, 0.1, 0.3, 'sine', 0.2) }),
+  /** Có em xin vào làm lại */
+  ask: () => play(() => [0, 0.32].forEach((t) => { tone(880, t, 0.14, 'sine', 0.24); tone(659, t + 0.14, 0.16, 'sine', 0.24) })),
   /** Có người dẫn đầu mới */
   leader: () => play(() => [523, 659, 784, 1047].forEach((f, i) => tone(f, i * 0.09, i === 3 ? 0.55 : 0.16, 'triangle', 0.3))),
   /** Trống dồn, nhỏ đến to */

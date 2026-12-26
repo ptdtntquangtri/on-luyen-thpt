@@ -2,18 +2,21 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import QRCode from 'qrcode'
-import { ArrowLeft, Crown, Maximize, Play, RotateCcw, Trophy, Users, Volume2, VolumeX } from 'lucide-react'
+import { ArrowLeft, Check, Crown, DoorOpen, Maximize, Play, RotateCcw, Trophy, Users, Volume2, VolumeX } from 'lucide-react'
 import { rpc } from '../lib/api'
 import { clock, examLink, fmtScore } from '../lib/util'
-import { ask, Failed, Loading, useBusy, useLoad } from '../components/ui'
+import { ask, Failed, Loading, toast, useBusy, useLoad } from '../components/ui'
 import Fireworks from '../components/Fireworks'
 import { isMuted, setMuted, sound, unlock } from '../lib/sound'
 
-interface Member { id: string; name: string; class: string | null; online: boolean; attempt: string | null; answered: number; submitted_at: string | null; score: number | null; blur: number | null; forced: boolean | null }
+interface Member { id: string; name: string; class: string | null; online: boolean; attempt: string | null; answered: number; submitted_at: string | null; score: number | null; blur: number | null; forced: boolean | null
+  /** lost: máy mất kết nối; out: đã ra khỏi phòng; ask: lúc xin vào lại; why: lý do; back: số lần đã được cho vào lại */
+  lost?: boolean; out?: boolean; ask?: string | null; why?: string | null; back?: number | null }
 interface RoomData { id: number; state: 'lobby' | 'run' | 'done'; started_at: string | null; ends_at: string | null; server_now: string; members: Member[]; absent: string[]; exam: { id: number; title: string; code: string; duration_min: number; subject: string; questions: number } }
 
 /** Cao điểm xếp trước; bằng điểm thì ai nộp sớm hơn xếp trước */
 const rank = (m: Member[]) => m.filter((x) => x.submitted_at).sort((a, b) => Number(b.score) - Number(a.score) || +new Date(a.submitted_at!) - +new Date(b.submitted_at!))
+const asking = (m: Member[]) => m.filter((x) => x.ask).sort((a, b) => +new Date(a.ask!) - +new Date(b.ask!))
 const spent = (m: Member, r: RoomData) => clock((+new Date(m.submitted_at!) - +new Date(r.started_at!)) / 1000)
 
 export default function Live() {
@@ -39,6 +42,8 @@ export default function Live() {
     const p = before.current; before.current = d
     if (!p) return
     if (d.state === 'lobby' && d.members.length > p.members.length) sound.join()
+    const had = new Set(p.members.filter((m) => m.ask).map((m) => m.id))
+    if (d.state === 'run' && asking(d.members).some((m) => !had.has(m.id))) sound.ask()
     const old = new Set(p.members.filter((m) => m.submitted_at).map((m) => m.id)), top = rank(d.members), now = top.filter((m) => !old.has(m.id))
     if (d.state !== 'run' || !now.length) return
     setFresh(now.map((m) => m.id))
@@ -55,8 +60,13 @@ export default function Live() {
   })
   const end = () => run(async () => {
     unlock()
-    if (left && !await ask('Kết thúc bài thi?', `Còn ${left} em chưa nộp. Bài của các em sẽ được thu ngay với những câu đã lưu.`, 'Thu bài và công bố', true)) return
+    const wait = asking(d.members).length
+    if ((left || wait) && !await ask('Kết thúc bài thi?', (left ? `Còn ${left} em chưa nộp. Bài của các em sẽ được thu ngay với những câu đã lưu.` : '') + (wait ? `\nCó ${wait} em đang xin vào làm lại.` : ''), 'Thu bài và công bố', true)) return
     await rpc('end_room', { p_room: d.id }); await reload()
+  })
+  const reply = (ok: boolean, ids?: string[]) => run(async () => {
+    const r = await rpc('answer_return', { p_room: d.id, p_ok: ok, p_ids: ids ?? null }); await reload()
+    if (r.count) toast(ok ? `Đã cho ${r.count} em vào làm lại` : 'Đã báo cho học sinh là chưa được vào lại')
   })
   const close = () => run(async () => {
     if (!await ask('Đóng phòng chờ?', 'Học sinh đang chờ sẽ không vào làm bài được. Đề thi trở về trạng thái như trước khi mở phòng.', 'Đóng phòng', true)) return
@@ -66,13 +76,13 @@ export default function Live() {
     <div className="room">
       <header className="room-bar">
         <button className="icon" onClick={back} title="Về trang đề thi" aria-label="Về trang đề thi"><ArrowLeft size={22} /></button>
-        <div className="room-name"><strong>{d.exam.title}</strong><span>{d.exam.subject} · {d.exam.questions} câu · {d.exam.duration_min} phút{error && ' · Mất kết nối, đang thử lại'}</span></div>
+        <div className="room-name"><strong>{d.exam.title}</strong><span>{d.exam.subject} · {d.exam.questions} câu · {d.exam.duration_min} phút{d.state === 'run' && <> · mã <b>{d.exam.code}</b></>}{error && ' · Mất kết nối, đang thử lại'}</span></div>
         <button className="icon" onClick={() => { unlock(); setMuted(!mute); setMute(!mute) }} title={mute ? 'Bật tiếng' : 'Tắt tiếng'} aria-label={mute ? 'Bật tiếng' : 'Tắt tiếng'}>{mute ? <VolumeX size={22} /> : <Volume2 size={22} />}</button>
         <button className="icon" onClick={() => (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()).catch(() => {})} title="Toàn màn hình" aria-label="Toàn màn hình"><Maximize size={22} /></button>
         {d.state === 'lobby' && <button className="btn ghost" disabled={busy} onClick={close}>Đóng phòng</button>}
         {d.state === 'run' && left > 0 && <button className="btn ghost" disabled={busy} onClick={end}>Kết thúc sớm</button>}
       </header>
-      {d.state === 'lobby' ? <Lobby d={d} busy={busy} start={start} /> : d.state === 'run' ? <Race d={d} offset={offset} fresh={fresh} news={news} busy={busy} end={end} /> : <Honor d={d} show={ran.current ? 1 : 0} back={back} />}
+      {d.state === 'lobby' ? <Lobby d={d} busy={busy} start={start} /> : d.state === 'run' ? <Race d={d} offset={offset} fresh={fresh} news={news} busy={busy} end={end} reply={reply} /> : <Honor d={d} show={ran.current ? 1 : 0} back={back} />}
     </div>
   )
 }
@@ -99,13 +109,13 @@ function Lobby({ d, busy, start }: { d: RoomData; busy: boolean; start: () => vo
 }
 
 const ROW = 58
-function Race({ d, offset, fresh, news, busy, end }: { d: RoomData; offset: number; fresh: string[]; news: string; busy: boolean; end: () => void }) {
+function Race({ d, offset, fresh, news, busy, end, reply }: { d: RoomData; offset: number; fresh: string[]; news: string; busy: boolean; end: () => void; reply: (ok: boolean, ids?: string[]) => void }) {
   const secs = () => (+new Date(d.ends_at!) - Date.now() - offset) / 1000, [s, setS] = useState(secs), beat = useRef(99)
   useEffect(() => {
     const t = setInterval(() => { const x = secs(), w = Math.ceil(x); setS(x); if (w <= 10 && w > 0 && w < beat.current) { beat.current = w; sound.tick() } }, 250)
     return () => clearInterval(t)
   }, [d.ends_at, offset])
-  const top = rank(d.members), doing = d.members.filter((m) => !m.submitted_at)
+  const top = rank(d.members), doing = d.members.filter((m) => !m.submitted_at), asks = asking(d.members), can = s > 0
   const place = new Map(top.map((m, i) => [m.id, i])) // vẽ theo thứ tự cố định rồi trượt tới hạng, nhờ vậy thấy được các em vượt nhau
   return (
     <main className="race">
@@ -115,6 +125,12 @@ function Race({ d, offset, fresh, news, busy, end }: { d: RoomData; offset: numb
         <p className="race-news" role="status" key={news}>{s <= 0 ? 'Đang thu những bài cuối cùng…' : news}</p>
         {!doing.length && <button className="btn chalk big pulse" disabled={busy} onClick={end}><Trophy size={22} />Công bố kết quả</button>}
       </section>
+      {asks.length > 0 && <section className="race-asks" role="alert">
+        <div className="asks-head"><h2><DoorOpen size={24} />{asks.length} em xin vào làm lại</h2>{asks.length > 1 && <button className="btn primary" disabled={busy || !can} onClick={() => reply(true)}><Check size={18} />Cho tất cả vào lại</button>}</div>
+        <ul>{asks.map((m) => <li key={m.id}><div><strong>{m.name}{m.class && <small>{m.class}</small>}</strong>
+          <span>{m.why || 'Không ghi lý do'} · đã làm {m.answered}/{d.exam.questions} câu{m.forced ? ` · bài bị thu do rời màn hình ${m.blur} lần` : m.blur ? ` · rời màn hình ${m.blur} lần` : ''}{m.back ? ` · đã được vào lại ${m.back} lần` : ''}</span></div>
+          <button className="btn primary" disabled={busy || !can} onClick={() => reply(true, [m.attempt!])}>Cho vào lại</button><button className="btn" disabled={busy || !can} onClick={() => reply(false, [m.attempt!])}>Không</button></li>)}</ul>
+      </section>}
       <section className="race-board"><h2>Bảng xếp hạng</h2>
         {!top.length && <p className="lobby-wait">Em đầu tiên nộp bài sẽ hiện ở đây.</p>}
         <ol style={{ height: top.length * ROW }}>{[...top].sort((a, b) => (a.id < b.id ? -1 : 1)).map((m) => { const i = place.get(m.id)!; return (
@@ -122,7 +138,7 @@ function Race({ d, offset, fresh, news, busy, end }: { d: RoomData; offset: numb
             <b className="no">{i === 0 ? <Crown size={20} /> : i + 1}</b><span className="who">{m.name}{m.class && <small>{m.class}</small>}</span><small className="spent">{spent(m, d)}</small><b className="pt">{fmtScore(m.score)}</b></li>) })}</ol>
       </section>
       <section className="race-doing"><h2>Đang làm bài <small>{doing.length} em</small></h2>
-        <ul>{doing.map((m) => <li key={m.id}><span>{m.name}{!!m.blur && <small>rời màn hình {m.blur} lần</small>}</span><small>{m.attempt ? `${m.answered}/${d.exam.questions} câu` : 'đang mở đề'}</small><i style={{ transform: `scaleX(${m.answered / d.exam.questions})` }} /></li>)}</ul>
+        <ul>{doing.map((m) => <li key={m.id} className={m.out || m.lost ? 'gone' : ''}><span>{m.name}{(m.out || m.lost) && <small className="state">{m.ask ? 'đang xin vào lại' : m.out ? 'đã thoát ra ngoài' : 'mất kết nối'}</small>}{!!m.back && <small>đã vào lại {m.back} lần</small>}{!!m.blur && <small>rời màn hình {m.blur} lần</small>}</span><small>{m.attempt ? `${m.answered}/${d.exam.questions} câu` : 'đang mở đề'}</small><i style={{ transform: `scaleX(${m.answered / d.exam.questions})` }} /></li>)}</ul>
       </section>
     </main>
   )
