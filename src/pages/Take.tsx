@@ -53,6 +53,13 @@ function Room({ a }: { a: Attempt }) {
   const [sync, setSync] = useState<Sync>('saved')
   const [ending, setEnding] = useState<'' | 'sending' | 'failed'>('')
   const [sheet, setSheet] = useState(false)
+  // Thanh trên cao thấp tùy máy: báo chiều cao cho CSS để khi nhảy tới câu nào, đầu câu đó không bị che
+  const bar = useRef<HTMLElement>(null)
+  useEffect(() => {
+    const el = bar.current!, o = new ResizeObserver(() => el.parentElement!.style.setProperty('--bar', el.offsetHeight + 'px'))
+    o.observe(el)
+    return () => o.disconnect()
+  }, [])
   const offset = useMemo(() => +new Date(a.server_now) - Date.now(), [a]) // lệch giờ giữa máy học sinh và máy chủ
   const deadline = +new Date(a.deadline)
 
@@ -147,17 +154,18 @@ function Room({ a }: { a: Attempt }) {
   return (
     <div className={'take' + (guard ? ' guarded' : '') + (cover ? ' covered' : '')}>
       {guard && !ending && <Guard max={max} count={leaves} ended={() => ended.current} onLeave={leave} onCover={setCover} />}
-      <header className="exam-bar">
-        <div className="exam-name"><strong>{a.title}</strong><span className={'sync ' + sync} role="status"><Icon size={15} />{text}</span>{guard && leaves > 0 && <span className="leaves">Rời màn hình {leaves}{max > 0 && `/${max}`} lần</span>}</div>
+      <header className="exam-bar" ref={bar}>
+        <div className="exam-name"><strong>{a.title}</strong><span className={'sync ' + sync} role="status"><Icon size={15} />{text}</span></div>
+        {guard && leaves > 0 && <span className="leaves">Rời màn hình {leaves}{max > 0 && `/${max}`} lần</span>}
         <Timer start={+new Date(a.started_at)} deadline={deadline} offset={offset} onEnd={submit} stop={!!ending} />
         <button className="btn chalk" onClick={confirm} disabled={!!ending}>Nộp bài</button>
+        <button className="sheet-open" onClick={() => setSheet(true)}><ListChecks size={20} />Phiếu trả lời {done}/{total}</button>
         <div className="bar-progress" style={{ transform: `scaleX(${done / total})` }} />
       </header>
       <main className="exam-grid">
         <Paper questions={a.questions} answers={answers} onChange={change} flags={flags} onFlag={flag} />
         <aside className="sheet-side"><h2>Phiếu trả lời <small>{done}/{total} câu</small></h2><AnswerSheet questions={a.questions} answers={answers} flags={flags} /></aside>
       </main>
-      <button className="sheet-open" onClick={() => setSheet(true)}><ListChecks size={20} />Phiếu trả lời {done}/{total}</button>
       {sheet && <Modal title={`Phiếu trả lời ${done}/${total}`} onClose={() => setSheet(false)}><AnswerSheet questions={a.questions} answers={answers} flags={flags} onJump={() => setSheet(false)} /></Modal>}
       {ending && <div className="ending" role="alertdialog" aria-label="Nộp bài"><div>
         {ending === 'sending' ? <><Loading /><h2>{guard && max > 0 && leaves >= max ? `Em đã rời màn hình ${leaves} lần, bài được thu` : 'Đang nộp bài'}</h2><p>Em giữ nguyên trang này trong giây lát.</p></> :
