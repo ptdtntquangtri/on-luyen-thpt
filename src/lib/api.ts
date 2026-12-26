@@ -40,9 +40,10 @@ export async function rpc<T = any>(fn: string, args: Record<string, unknown> = {
   const body = JSON.stringify(auth ? { p_token: getToken() ?? '', ...args } : args)
   for (let i = 0; ; i++) {
     let res: Response | null = null
+    const stop = new AbortController(); setTimeout(() => stop.abort(), 20000) // AbortSignal.timeout chưa có trên iOS 15
     try {
       res = await fetch(`${URL_}/rest/v1/rpc/${fn}`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json', apikey: KEY }, body, signal: AbortSignal.timeout(20000),
+        method: 'POST', headers: { 'Content-Type': 'application/json', apikey: KEY }, body, signal: stop.signal,
       })
     } catch { /* mất mạng hoặc quá thời gian chờ */ }
     if (res?.ok) return res.json()
