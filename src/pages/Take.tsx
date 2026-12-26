@@ -79,7 +79,7 @@ function Out({ id, x, poll }: { id: string; x: Outside; poll: () => Promise<void
     <main className="center"><article className="intro waiting out">
       <DoorOpen size={44} />
       <h1>{x.forced ? 'Bài của em đã được thu' : 'Em đang ở ngoài phòng thi'}</h1>
-      <p>{x.title} · còn lại <b>{clock(left)}</b>, đồng hồ vẫn chạy.</p>
+      <p>{x.title} · {left > 0 ? <>còn lại <b>{clock(left)}</b></> : <b>đã hết giờ chung</b>}. Thầy cô có thể bù giờ khi cho em vào lại.</p>
       {off && <p className="notice" role="status">Mất mạng, đang kết nối lại. Bài đã làm vẫn được giữ.</p>}
       {asked ? <div className="wait-box" role="status"><Loading /><h2>Đã gửi yêu cầu</h2><p>Em chờ thầy cô cho phép. Bài sẽ tự mở lại, em không cần tải lại trang.</p></div> : <>
         {x.denied && <p className="notice" role="status">Thầy cô chưa cho vào lại. Em hãy trình bày trực tiếp với thầy cô, rồi xin lại nếu được đồng ý.</p>}
@@ -177,7 +177,7 @@ function Room({ a, ping, onOut }: { a: Attempt; ping: () => Promise<any>; onOut:
     return () => { stop = true; clearTimeout(t) }
   }, [])
   const goOut = async () => {
-    if (!await ask('Thoát ra khỏi phòng thi?', 'Chỉ dùng khi máy hoặc mạng gặp sự cố. Câu đã làm được giữ lại, nhưng đồng hồ vẫn chạy và em phải được thầy cô cho phép mới vào làm lại.', 'Thoát ra', true) || ended.current) return
+    if (!await ask('Thoát ra khỏi phòng thi?', 'Chỉ dùng khi máy hoặc mạng gặp sự cố. Câu đã làm được giữ lại, nhưng em phải được thầy cô cho phép mới vào làm lại, thầy cô quyết định có bù giờ hay không.', 'Thoát ra', true) || ended.current) return
     keep(); ended.current = true; clearTimeout(timer.current)
     rpc('save_answers', { p_id: a.id, p_answers: cur.current, p_blur: blur.current }).catch(() => {}) // mất mạng thì bản trên máy vẫn còn
     onOut({ title: a.title, deadline: a.deadline, server_now: new Date(Date.now() + offset).toISOString() })

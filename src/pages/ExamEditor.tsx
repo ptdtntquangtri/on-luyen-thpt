@@ -7,6 +7,7 @@ import { fmtScore, fromLocal, LEVELS, QTYPES, SHOW, toLocal, TYPES } from '../li
 import { ask, Empty, Failed, Field, Loading, Modal, PageHead, Pager, toast, toastError, useBusy, useLoad } from '../components/ui'
 import { MathText } from '../components/question'
 import { Editor, Filters, useQuestionList } from './Questions'
+import { useAuth } from '../App'
 
 const NEW = { title: '', description: '', kind: 'test', subject_id: 0, grade: 12, duration_min: 50, opens_at: null, closes_at: null, shuffle_questions: true, shuffle_options: true,
   max_attempts: 1, show_result: 'review_after_close', guard: true, max_leaves: 3, pts_mcq: 0.25, pts_tf: 1, pts_short: 0.5, class_ids: [] as number[], questions: [] as Question[], has_attempts: false, status: 'draft' }
@@ -132,8 +133,7 @@ export default function ExamEditor() {
 }
 
 function Picker({ cat, init, chosen, onClose, onDone }: { cat: Catalog; init: { subject_id: number; grade: number }; chosen: Question[]; onClose: () => void; onDone: (q: Question[]) => void }) {
-  const l = useQuestionList(), [sel, setSel] = useState(chosen)
-  useEffect(() => l.setF({ ...l.f, subject_id: init.subject_id, grade: init.grade }), [])
+  const { user } = useAuth(), l = useQuestionList({ usable: true, subject_id: init.subject_id, grade: init.grade }), [sel, setSel] = useState(chosen)
   const has = (q: Question) => sel.some((x) => x.id === q.id)
   const toggle = (q: Question) => setSel(has(q) ? sel.filter((x) => x.id !== q.id) : [...sel, q])
   const rows = l.data?.rows ?? [], rest = rows.filter((q) => !has(q))
@@ -142,6 +142,7 @@ function Picker({ cat, init, chosen, onClose, onDone }: { cat: Catalog; init: { 
       <span className="muted">Đã chọn: {QTYPES.map((t) => `${sel.filter((q) => q.type === t).length} ${TYPES[t].name.toLowerCase()}`).join(', ')}</span>
       <button className="btn primary" onClick={() => onDone(sel)}>Đưa {sel.length} câu vào đề</button></>}>
       <Filters l={l} cat={cat} />
+      {user!.role === 'admin' && <p className="muted">Chỉ hiện câu của bạn và câu giáo viên đã chia sẻ. Muốn dùng câu khác, vào Ngân hàng câu hỏi, chọn câu rồi bấm Chia sẻ để xin giáo viên ra câu đồng ý.</p>}
       {l.error ? <Failed error={l.error} retry={l.reload} /> : !l.data ? <Loading /> : !rows.length ? <Empty title="Không có câu phù hợp">Thử bỏ bớt điều kiện lọc.</Empty> : <>
         {rest.length > 0 && <button className="btn link" onClick={() => setSel([...sel, ...rest])}>Chọn cả {rest.length} câu trong trang này</button>}
         <ul className="picklist">{rows.map((q) => <li key={q.id}><label><input type="checkbox" checked={has(q)} onChange={() => toggle(q)} />

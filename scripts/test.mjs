@@ -92,7 +92,7 @@ const ex = await mkExam({ pts_mcq: 0.25, pts_tf: 1, pts_short: 0.5 }) // tổng 
 await test('giáo viên khác không xem/sửa được đề và câu hỏi riêng', async () => {
   await fails(rpc('get_exam', { p_token: gv2, p_id: ex.id }), /Không tìm thấy/)
   await fails(rpc('save_questions', { p_token: gv2, p_rows: [{ ...Q[0], id: ids[0] }] }), /của mình/)
-  await fails(rpc('save_exam', { p_token: gv2, p_data: { title: 'x', subject_id, question_ids: ids } }), /không được dùng/)
+  await fails(rpc('save_exam', { p_token: gv2, p_data: { title: 'x', subject_id, question_ids: ids } }), /chưa được giáo viên ra câu chia sẻ/)
   assert.equal((await rpc('list_questions', { p_token: gv2 })).total, 0)
 })
 await test('học sinh khác lớp không vào được', async () => fails(rpc('exam_info', { p_token: await login('khac'), p_code: ex.code }), /không dành cho lớp/))
@@ -336,7 +336,7 @@ await test('thi trực tiếp: phòng chờ, bắt đầu cùng lúc, xếp hạ
   s = await st(r); const by = (n) => s.members.find((m) => m.name === n); assert.equal(s.state, 'run'); assert.equal(by('hs4').score, 10); assert.ok(by('hs3').score < 10 && by('hs3').submitted_at); assert.deepEqual([by('hs5').score, by('hs5').answered], [null, 4])
   await fails(begin(a), /hết số lượt/); await fails(join(a), /hết số lượt/); assert.equal((await rpc('exam_info', { p_token: a, p_code: code })).room.done, true)
   // Hết giờ: lần hỏi kế tiếp của giáo viên thu nốt bài và công bố, đề đóng lại
-  await db.query(`update app.rooms set ends_at = now() - interval '8 seconds' where id = ${r}`); s = await st(r); assert.equal(s.state, 'done'); assert.ok(by('hs5').submitted_at && by('hs5').score > 0); assert.equal(await status(), 'closed'); assert.equal((await st(r)).members.length, 3)
+  await db.query(`update app.attempts set deadline = now() - interval '8 seconds' where room_id = ${r} and submitted_at is null`); await db.query(`update app.rooms set ends_at = now() - interval '8 seconds' where id = ${r}`); s = await st(r); assert.equal(s.state, 'done'); assert.ok(by('hs5').submitted_at && by('hs5').score > 0); assert.equal(await status(), 'closed'); assert.equal((await st(r)).members.length, 3)
   // Đề đang mở sẵn để tự làm: phòng kết thúc thì vẫn mở; đóng đề thì phòng kết thúc theo; đang có người làm thì không mở phòng được
   const o = await mkExam({ max_attempts: 3 }), go = (tk) => rpc('start_attempt', { p_token: tk, p_code: o.code }), pre = await go(a); await fails(rpc('open_room', { p_token: gv, p_exam: o.id }), /Đang có học sinh làm/); await rpc('submit_attempt', { p_token: a, p_id: pre.id, p_answers: {} })
   const run = async () => { const x = (await rpc('open_room', { p_token: gv, p_exam: o.id })).id; await rpc('join_room', { p_token: a, p_code: o.code }); await rpc('start_room', { p_token: gv, p_room: x }); return x }
@@ -366,7 +366,43 @@ await test('thi trực tiếp: ra khỏi phòng thì phải xin, giáo viên cho
   q = await enter(b, pb, 'trang-hs4-2'); assert.deepEqual(q.answers, solve(pb, 1)); await rpc('submit_attempt', { p_token: b, p_id: pb.id, p_answers: solve(pb) }); await fails(askBack(b, pb, 'x'), /đã nộp bài/); assert.equal((await reply(true, [pb.id])).count, 0); assert.equal((await enter(b, pb, 'trang-hs4-3')).submitted, true); assert.equal(Number((await rpc('get_review', { p_token: b, p_id: pb.id })).score), 10)
   // Mất kết nối; hết giờ khi đang ở ngoài; lượt thi xong thì không cho vào nữa
   await enter(a, pa, 'trang-so-3'); await db.query(`update app.room_members set seen_at = now() - interval '30 seconds' where room_id = ${r}`); assert.equal((await mem('hs3')).lost, true); await enter(a, pa, 'trang-so-3', { p_full: false }); assert.equal((await mem('hs3')).lost, false)
-  await enter(a, pa, 'trang-so-4'); await askBack(a, pa, ''); await rpc('end_room', { p_token: gv, p_room: r }); m = await mem('hs3'); assert.ok(m.submitted_at && m.score > 0); await fails(reply(true, null), /hết giờ/); await fails(askBack(a, pa, ''), /đã kết thúc/); assert.equal((await enter(a, pa, 'trang-so-4')).submitted, true); await rpc('delete_exam', { p_token: gv, p_id: e.id })
+  await enter(a, pa, 'trang-so-4'); await askBack(a, pa, ''); await rpc('end_room', { p_token: gv, p_room: r }); m = await mem('hs3'); assert.ok(m.submitted_at && m.score > 0); await fails(reply(true, null), /đã kết thúc/); await fails(askBack(a, pa, ''), /đã kết thúc/); assert.equal((await enter(a, pa, 'trang-so-4')).submitted, true); await rpc('delete_exam', { p_token: gv, p_id: e.id })
+})
+await test('thi trực tiếp: bù giờ khi cho vào lại, chờ các em được bù làm xong mới công bố', async () => {
+  const e = await mkExam({ guard: true, max_leaves: 2 }), tk = {}; for (const n of ['hs3', 'hs4', 'hs5', 'hs6']) tk[n] = await login(n)
+  const r = (await rpc('open_room', { p_token: gv, p_exam: e.id })).id, P = {}; for (const n in tk) await rpc('join_room', { p_token: tk[n], p_code: e.code }); await rpc('start_room', { p_token: gv, p_room: r })
+  const enter = (n, k) => rpc('enter_attempt', { p_token: tk[n], p_id: P[n].id, p_key: 'trang-' + n + k }), askB = (n) => rpc('ask_return', { p_token: tk[n], p_id: P[n].id, p_why: 'Mất điện' }), st = () => rpc('room_state', { p_token: gv, p_room: r }), mem = async (n) => (await st()).members.find((m) => m.name === n)
+  const reply = (ok, n, b) => rpc('answer_return', { p_token: gv, p_room: r, p_ok: ok, p_ids: n && [P[n].id], p_bonus: b }), secs = (x, y) => Math.round((+new Date(x) - +new Date(y)) / 1000), past = (sql) => db.query(sql)
+  for (const n in tk) { P[n] = await rpc('start_attempt', { p_token: tk[n], p_code: e.code }); await enter(n, 1) }
+  // Mất điện 120 giây: tính từ tín hiệu cuối cùng của trang cũ
+  await past(`update app.attempts set started_at = now() - interval '5 minutes' where room_id = ${r}`); await past(`update app.room_members set seen_at = now() - interval '120 seconds' where room_id = ${r}`)
+  for (const n of ['hs3', 'hs4', 'hs5']) { assert.equal((await enter(n, 2)).out, true); await askB(n) }
+  let m = await mem('hs3'); assert.ok(m.away >= 119 && m.away <= 123, 'away ' + m.away); await fails(reply(true, 'hs3', 999), /không hợp lệ/)
+  await reply(true, 'hs3', -1); m = await mem('hs3'); assert.ok(m.bonus >= 119 && m.bonus <= 124, 'bù ' + m.bonus); assert.equal(secs(m.deadline, P.hs3.deadline), m.bonus); assert.equal((await enter('hs3', 2)).deadline.slice(0, 19), m.deadline.slice(0, 19))
+  await reply(true, 'hs4', 5); assert.equal((await mem('hs4')).bonus, 300); await enter('hs4', 2)
+  // Hết giờ chung: hs6 bị thu, hs3 và hs4 làm tiếp, hs5 còn đang xin nên cả phòng chờ
+  const jump = () => past(`update app.attempts set deadline = deadline - x.d from (select ends_at - now() + interval '10 seconds' d from app.rooms where id = ${r}) x where room_id = ${r}`); await jump(); await past(`update app.rooms set ends_at = now() - interval '10 seconds' where id = ${r}`)
+  let s = await st(); assert.equal(s.state, 'run'); assert.ok((await mem('hs6')).submitted_at); for (const n of ['hs3', 'hs4', 'hs5']) assert.equal((await mem(n)).submitted_at, null)
+  await rpc('exam_results', { p_token: gv, p_id: e.id }); await rpc('student_home', { p_token: tk.hs5 }); assert.equal((await enter('hs5', 2)).asked, true); await fails(reply(true, 'hs5', 0), /chọn bù giờ/)
+  for (const n of ['hs3', 'hs4']) await rpc('submit_attempt', { p_token: tk[n], p_id: P[n].id, p_answers: solve(P[n]) }); assert.equal((await st()).state, 'run'); assert.equal(Number((await mem('hs4')).score), 10)
+  await reply(true, 'hs5', -1); assert.ok(+new Date((await mem('hs5')).deadline) > Date.now()); assert.ok((await enter('hs5', 2)).questions.length); assert.equal((await rpc('save_answers', { p_token: tk.hs5, p_id: P.hs5.id, p_answers: solve(P.hs5) })).submitted, false); assert.equal((await st()).state, 'run')
+  await rpc('submit_attempt', { p_token: tk.hs5, p_id: P.hs5.id, p_answers: solve(P.hs5) }); s = await st(); assert.equal(s.state, 'done'); assert.equal(Number(s.members.find((x) => x.name === 'hs5').score), 10)
+  // Từ chối sau khi hết giờ: thu bài rồi công bố. Không bù quá giờ đóng đề
+  const e2 = await mkExam({ closes_at: new Date(Date.now() + 20 * 60e3).toISOString(), duration_min: 15 }), r2 = (await rpc('open_room', { p_token: gv, p_exam: e2.id })).id; for (const n of ['hs3', 'hs4']) await rpc('join_room', { p_token: tk[n], p_code: e2.code }); await rpc('start_room', { p_token: gv, p_room: r2 }); const back = (ok, id, b) => rpc('answer_return', { p_token: gv, p_room: r2, p_ok: ok, p_ids: [id], p_bonus: b })
+  for (const n of ['hs3', 'hs4']) { P[n] = await rpc('start_attempt', { p_token: tk[n], p_code: e2.code }); await enter(n, 5); await enter(n, 6); await askB(n) }
+  await back(true, P.hs3.id, 60); const q = await enter('hs3', 6); assert.ok(Math.abs(+new Date(q.deadline) - Date.now() - 20 * 60e3) < 5000); await rpc('submit_attempt', { p_token: tk.hs3, p_id: q.id, p_answers: {} })
+  await past(`update app.rooms set ends_at = now() - interval '9 seconds' where id = ${r2}`); await past(`update app.attempts set deadline = now() - interval '9 seconds' where id = '${P.hs4.id}'`); const s2 = () => rpc('room_state', { p_token: gv, p_room: r2 }); assert.equal((await s2()).state, 'run'); await back(false, P.hs4.id, 0); s = await s2(); assert.equal(s.state, 'done'); assert.ok(s.members.every((x) => x.submitted_at))
+  for (const x of [e, e2]) await rpc('delete_exam', { p_token: gv, p_id: x.id })
+})
+await test('quản trị viên chỉ đưa vào đề câu của mình và câu giáo viên đã chia sẻ', async () => {
+  const T = 'Dong y', mk = async (tk, c) => (await rpc('save_questions', { p_token: tk, p_rows: [{ ...Q[0], grade: 10, topic: T, topic_id: null, lesson_id: null, content: c, shared: false }] })).ids[0], g = await mk(gv, 'dongy gv'), ad = await mk(admin, 'dongy ad')
+  const save = (tk, ids, id) => rpc('save_exam', { p_token: tk, p_data: { id, title: 'Dong y', subject_id, grade: 10, question_ids: ids } }), see = async (f) => (await rpc('list_questions', { p_token: admin, p_filter: { grade: 10, search: 'dongy', ...f } })).total, pool = async () => (await rpc('question_pool', { p_token: admin, p_subject: subject_id, p_grade: 10 })).reduce((n, x) => n + Number(x.n), 0)
+  assert.equal(await see({}), 2); assert.equal(await see({ usable: true }), 1); assert.equal(await pool(), 1); await fails(save(admin, [ad, g]), /chưa được giáo viên/); const mine = await save(admin, [ad])
+  const tg = await save(gv, [g]); await save(admin, [g], tg.id); await fails(rpc('duplicate_exam', { p_token: admin, p_id: tg.id }), /không nhân bản được/); await rpc('delete_exam', { p_token: gv, p_id: (await rpc('duplicate_exam', { p_token: gv, p_id: tg.id })).id })
+  await rpc('share_questions', { p_token: admin, p_ids: [g], p_shared: true }); await fails(save(admin, [ad, g], mine.id), /chưa được giáo viên/); await rpc('answer_share', { p_token: gv, p_ok: true })
+  assert.equal(await see({ usable: true }), 2); assert.equal(await pool(), 2); await save(admin, [ad, g], mine.id); const c = await rpc('duplicate_exam', { p_token: admin, p_id: tg.id })
+  await rpc('share_questions', { p_token: gv, p_ids: [g], p_shared: false }); await save(admin, [ad, g], mine.id) // đã đưa vào đề từ lúc được đồng ý thì đề vẫn giữ
+  for (const x of [mine, tg, c]) await rpc('delete_exam', { p_token: admin, p_id: x.id }); await rpc('delete_questions', { p_token: admin, p_ids: [g, ad] })
 })
 await test('chế độ "không công bố điểm" không lộ điểm', async () => {
   const e = await mkExam({ show_result: 'none' }), s = await login('hs7'), a = await rpc('start_attempt', { p_token: s, p_code: e.code })
